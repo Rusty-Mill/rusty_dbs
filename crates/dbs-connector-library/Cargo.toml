@@ -15,5 +15,8 @@ dbs-core = { path = "../dbs-core" }
 rusqlite = { version = "0.43", features = ["bundled"] }
 serde_json = "1"
 
+[dev-dependencies]
+rusqlite = { version = "0.43", features = ["bundled"] }
+
 [lints]
 workspace = true

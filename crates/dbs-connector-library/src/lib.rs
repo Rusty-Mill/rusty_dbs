@@ -79,6 +79,7 @@ fn default_db_path() -> Option<PathBuf> {
 /// One `books` row, as read (columns we project into an item).
 #[derive(Debug)]
 struct Book {
+    id: i64,
     title: String,
     normalized_title: String,
     authors: Option<String>,
@@ -115,7 +116,7 @@ fn string_list(raw: &Option<String>) -> Vec<String> {
     }
 }
 
-fn to_item(b: &Book) -> Option<BackupItem> {
+fn to_item(b: &Book, ext_id: String) -> Option<BackupItem> {
     let authors = string_list(&b.authors);
     let formats = string_list(&b.formats);
     let raw = json!({
@@ -128,7 +129,7 @@ fn to_item(b: &Book) -> Option<BackupItem> {
         "acquired_at": b.acquired_at,
         "cover_url": b.cover_url,
     });
-    let mut item = BackupItem::new(external_id(b), "book", raw).ok()?;
+    let mut item = BackupItem::new(ext_id, "book", raw).ok()?;
     item.title = Some(b.title.clone());
     item.body = (!authors.is_empty()).then(|| authors.join(", "));
     item.tags = std::iter::once(b.source.clone()).chain(formats).collect();
@@ -149,22 +150,23 @@ fn read_books(path: &std::path::Path) -> Result<Vec<Book>, ConnectorError> {
         Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(transient)?;
     let mut stmt = conn
         .prepare(
-            "SELECT title, normalized_title, authors, isbn, source, source_id, \
+            "SELECT id, title, normalized_title, authors, isbn, source, source_id, \
              formats, acquired_at, cover_url FROM books ORDER BY id",
         )
         .map_err(transient)?;
     let rows = stmt
         .query_map([], |r| {
             Ok(Book {
-                title: r.get(0)?,
-                normalized_title: r.get(1)?,
-                authors: r.get(2)?,
-                isbn: r.get(3)?,
-                source: r.get(4)?,
-                source_id: r.get(5)?,
-                formats: r.get(6)?,
-                acquired_at: r.get(7)?,
-                cover_url: r.get(8)?,
+                id: r.get(0)?,
+                title: r.get(1)?,
+                normalized_title: r.get(2)?,
+                authors: r.get(3)?,
+                isbn: r.get(4)?,
+                source: r.get(5)?,
+                source_id: r.get(6)?,
+                formats: r.get(7)?,
+                acquired_at: r.get(8)?,
+                cover_url: r.get(9)?,
             })
         })
         .map_err(transient)?;
@@ -249,7 +251,22 @@ impl Connector for LibraryConnector {
         };
         let mut out = Vec::with_capacity(books.len() + 2);
         let mut live_ids = HashSet::new();
-        for item in books.iter().filter_map(to_item) {
+        for b in &books {
+            // Two rows can share a fallback identity (e.g. same title from
+            // a manual entry); disambiguate by row id rather than let one
+            // silently overwrite the other.
+            let mut id = external_id(b);
+            if live_ids.contains(&id) {
+                id = format!("{id}#{}", b.id);
+            }
+            // Fail closed: a row we cannot represent must not be dropped
+            // quietly, or the reconcile marker would soft-delete it.
+            let Some(item) = to_item(b, id) else {
+                return Box::new(std::iter::once(Err(ConnectorError::Contract(format!(
+                    "library row {} has an empty identity; refusing partial read",
+                    b.id
+                )))));
+            };
             live_ids.insert(item.external_id().to_string());
             out.push(Ok(FetchEvent::Item(item)));
         }
@@ -367,6 +384,26 @@ mod tests {
         assert!(!evs
             .iter()
             .any(|e| matches!(e, FetchEvent::ReconcileMarker(_))));
+    }
+
+    #[test]
+    fn duplicate_fallback_identities_stay_distinct() {
+        let db = TempDb::new(
+            "dups",
+            &[
+                ("Same", None, "manual", None),
+                ("Same", None, "manual", None),
+            ],
+        );
+        let evs = events(&mut db.connector(), "full");
+        let ids: HashSet<String> = evs
+            .iter()
+            .filter_map(|e| match e {
+                FetchEvent::Item(i) => Some(i.external_id().to_string()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ids.len(), 2);
     }
 
     #[test]
