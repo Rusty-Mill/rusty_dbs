@@ -11,6 +11,9 @@ yet, so everything so far is under Unreleased.
 ## [Unreleased]
 
 ### Added
+- **Packt connector** (`dbs-connector-packt`): live fetch of the ebooks you own (phase 2 of
+  the Library port). Same "Sign in here" cookie capture (`PACKT_COOKIES_FILE`); one `book`
+  item per entitlement with ISBN and cover. Extras build; not in the default members.
 - **Humble Bundle connector** (`dbs-connector-humble`): live fetch of the ebooks you own
   (phase 1 of porting baileyrd/Library's fetching into dbs). Signs in through the
   existing "Sign in here" capture (`HUMBLE_COOKIES_FILE`); one `book` item per ebook,
