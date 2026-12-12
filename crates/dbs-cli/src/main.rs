@@ -44,6 +44,7 @@ use dbs_core::{
 mod research;
 
 mod backup;
+mod books;
 mod export;
 mod inspect;
 mod ops;
@@ -51,6 +52,7 @@ mod serve;
 mod sources;
 
 use backup::*;
+use books::*;
 use export::*;
 use inspect::*;
 use ops::*;
@@ -80,6 +82,16 @@ struct Cli {
 
     #[command(subcommand)]
     command: Command,
+}
+
+#[derive(Subcommand)]
+enum BooksCommand {
+    /// List books held in more than one source (same ISBN or a matching title).
+    Duplicates {
+        /// Emit JSON.
+        #[arg(long = "json")]
+        json_out: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -174,6 +186,11 @@ enum Command {
         /// Emit JSON.
         #[arg(long = "json")]
         json_out: bool,
+    },
+    /// Queries over backed-up books (Humble, Packt, Manning, CSV, ...).
+    Books {
+        #[command(subcommand)]
+        action: BooksCommand,
     },
     /// Aggregate item/source statistics.
     Stats {
@@ -504,6 +521,9 @@ fn main() {
             offset,
             json_out,
         ),
+        Command::Books { action } => match action {
+            BooksCommand::Duplicates { json_out } => cmd_books_duplicates(&cli.config, json_out),
+        },
         Command::Stats { json_out } => cmd_stats(&cli.config, json_out),
         Command::Export {
             out,

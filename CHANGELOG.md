@@ -11,6 +11,9 @@ yet, so everything so far is under Unreleased.
 ## [Unreleased]
 
 ### Added
+- **`dbs books duplicates`** (phase 5b of the Library port): lists books you hold in more than
+  one source, by ISBN, then normalised title, then fuzzy title (a confirmed different ISBN vetoes
+  only the fuzzy tier). The matching lives in a new pure crate, `dbs-books`.
 - **Optional Open Library enrichment** for the Humble, Packt, Manning and ebook CSV connectors
   (phase 5a of the Library port): `enrich = true` fills missing authors, ISBN and cover, never
   overwriting what the store gave, only on a close fuzzy title match. Off by default (it sends

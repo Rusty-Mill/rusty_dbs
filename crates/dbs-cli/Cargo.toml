@@ -22,6 +22,7 @@ extras = ["research"]
 chrono = "0.4"
 clap = { version = "4", features = ["derive", "env"] }
 ctrlc = "3"
+dbs-books = { path = "../dbs-books" }
 dbs-core = { path = "../dbs-core" }
 dbs-research = { path = "../dbs-research", optional = true }
 dbs-web = { path = "../dbs-web", default-features = false }

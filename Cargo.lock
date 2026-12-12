@@ -478,12 +478,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "dbs-books"
+version = "0.1.0"
+dependencies = [
+ "strsim",
+]
+
+[[package]]
 name = "dbs-cli"
 version = "0.1.0"
 dependencies = [
  "chrono",
  "clap",
  "ctrlc",
+ "dbs-books",
  "dbs-connector-raindrop",
  "dbs-core",
  "dbs-research",
