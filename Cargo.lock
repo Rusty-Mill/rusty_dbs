@@ -552,6 +552,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "dbs-connector-manning"
+version = "0.1.0"
+dependencies = [
+ "dbs-connector-support",
+ "dbs-core",
+ "mockito",
+ "reqwest",
+ "scraper",
+ "serde_json",
+]
+
+[[package]]
 name = "dbs-connector-mastodon"
 version = "0.1.0"
 dependencies = [

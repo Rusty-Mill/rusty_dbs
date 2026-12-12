@@ -11,6 +11,10 @@ yet, so everything so far is under Unreleased.
 ## [Unreleased]
 
 ### Added
+- **Manning connector** (`dbs-connector-manning`): reads the books and MEAPs you own from your
+  account dashboard (phase 3 of the Library port). Same "Sign in here" cookie capture
+  (`MANNING_COOKIES_FILE`). A dashboard with no product table is an Auth error, not an empty
+  library. Extras build; not in the default members.
 - **Packt connector** (`dbs-connector-packt`): live fetch of the ebooks you own (phase 2 of
   the Library port). Same "Sign in here" cookie capture (`PACKT_COOKIES_FILE`); one `book`
   item per entitlement with ISBN and cover. Extras build; not in the default members.

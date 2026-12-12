@@ -25,6 +25,7 @@ members = [
     "crates/dbs-connector-library",
     "crates/dbs-connector-humble",
     "crates/dbs-connector-packt",
+    "crates/dbs-connector-manning",
 ]
 
 # Backup path only: what plain `cargo build/test/clippy` covers. Every other
