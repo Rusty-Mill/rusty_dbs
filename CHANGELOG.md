@@ -11,6 +11,10 @@ yet, so everything so far is under Unreleased.
 ## [Unreleased]
 
 ### Added
+- **Library connector** (`dbs-connector-library`): backs up the ebook inventory
+  database kept by [baileyrd/Library](https://github.com/baileyrd/Library) as
+  `book` items, read-only. Set `db_path` under `[sources.NAME]` if it is not in
+  the default location. Extras build; not in the default members.
 - **Sign in from inside the web app.** The capture browser can now run
   headless on the server and stream to the page (`POST
   /api/{connectors,sources}/:name/capture?remote=true`, `GET /api/capture/view`,

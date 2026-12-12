@@ -1,0 +1,19 @@
+[package]
+name = "dbs-connector-library"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "Ebook-inventory connector for rusty_dbs: backs up the SQLite database kept by baileyrd/Library"
+
+[dependencies]
+chrono = { version = "0.4", features = ["serde"] }
+dbs-connector-support = { path = "../dbs-connector-support" }
+dbs-core = { path = "../dbs-core" }
+rusqlite = { version = "0.43", features = ["bundled"] }
+serde_json = "1"
+
+[lints]
+workspace = true

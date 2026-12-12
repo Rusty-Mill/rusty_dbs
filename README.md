@@ -3,12 +3,12 @@
 A Rust reimplementation of
 [baileyrd/Daily-Backup-System](https://github.com/baileyrd/Daily-Backup-System)
 (pinned `@6cc6491`): incremental, multi-source backups into a local SQLite
-database, with a CLI, an optional local web UI, and 14 connectors.
+database, with a CLI, an optional local web UI, and 15 connectors.
 
 ## Capabilities
 
 - `incremental-backup`: Incremental multi-source backups into a local SQLite database
-- `source-connectors`: 14 source connectors, including Reddit, YouTube and Raindrop
+- `source-connectors`: 15 source connectors, including Reddit, YouTube and Raindrop
 - `backup-cli`: Command-line interface for backup, status and item inspection
 - `backup-web-ui`: Optional local web UI with source login and export
 
@@ -111,7 +111,7 @@ shows what's discoverable on `PATH`/the configured connectors directory.
 **Default build:** Raindrop, Reddit, YouTube.
 
 **Extras** (built with `--workspace`, or one at a time with
-`cargo build -p dbs-connector-<name>`): GitHub (stars/gists), Pinboard, Readwise, Mastodon, Bluesky,
+`cargo build -p dbs-connector-<name>`): GitHub (stars/gists), Pinboard, Readwise, Mastodon, Bluesky, Library (ebook inventory),
 Spotify, Pocket Casts, generic Podcast (RSS/Atom + OPML), Vimeo, Udemy,
 and Skool, plus the non-backup tools `dbs-pipeline` and `dbs-clip`. Each connector's config schema and
 capabilities are inspectable via `dbs connectors describe <type>`; see
