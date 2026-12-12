@@ -161,7 +161,7 @@ fn a_failed_order_keeps_the_rest_but_withholds_the_marker() {
         "ok",
         &order_json("B", "2020-01-01T00:00:00", &[("One", "one", &["epub"])]),
     );
-    let _b = mock_order(&mut server, "bad", "not json");
+    let _b = mock_order(&mut server, "bad", r#"{"success": false}"#);
     let jar = jar_file("partial", GOOD_JAR);
     let events = run(&server, &ctx(Some(&jar)));
     assert_eq!(items(&events).len(), 1);

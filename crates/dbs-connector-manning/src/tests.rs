@@ -13,7 +13,6 @@ const DASHBOARD: &str = r#"<html><body><table id="productTable"><tbody>
   <tr class="license-row" data-is-meap="true"><td class="product-title"> Zero To Production </td>
     <td><form class="download-form" name="downloadForm-zero-to-production"></form></td></tr>
   <tr class="license-row"><td class="product-title">No  Form</td></tr>
-  <tr class="license-row"><td class="product-title"></td></tr>
 </tbody></table></body></html>"#;
 
 fn jar_file(tag: &str, contents: &str) -> PathBuf {
@@ -164,4 +163,40 @@ fn declares_cookie_capture_for_its_own_secret() {
         (cap.kind.as_str(), cap.secret_key.as_str()),
         ("browser_cookies", SECRET_KEY)
     );
+}
+
+fn run_html(tag: &str, html: &str) -> Vec<Result<FetchEvent, ConnectorError>> {
+    let mut server = mockito::Server::new();
+    let _d = mock_dashboard(&mut server, html);
+    let jar = jar_file(tag, JAR);
+    run(&server, &ctx(Some(&jar)))
+}
+
+fn table(rows: &str) -> String {
+    format!(r#"<table id="productTable"><tbody>{rows}</tbody></table>"#)
+}
+
+#[test]
+fn an_untitled_row_keeps_the_rest_but_withholds_the_marker() {
+    let ev = run_html(
+        "untitled",
+        &table(
+            r#"<tr class="license-row"><td class="product-title">A</td></tr>
+               <tr class="license-row"><td class="product-title"></td></tr>"#,
+        ),
+    );
+    assert_eq!(ev.len(), 1);
+    assert!(matches!(ev[0], Ok(FetchEvent::Item(_))));
+}
+
+#[test]
+fn two_rows_with_the_same_identity_fail_closed() {
+    let ev = run_html(
+        "dup",
+        &table(
+            r#"<tr class="license-row"><td class="product-title">Same  Title</td></tr>
+               <tr class="license-row"><td class="product-title">same title</td></tr>"#,
+        ),
+    );
+    assert!(matches!(ev.as_slice(), [Err(ConnectorError::Contract(_))]));
 }

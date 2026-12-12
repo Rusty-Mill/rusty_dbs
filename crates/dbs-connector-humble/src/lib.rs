@@ -32,6 +32,8 @@ use serde_json::{json, Value};
 
 const DEFAULT_BASE_URL: &str = "https://www.humblebundle.com";
 const COOKIE_HOST: &str = "www.humblebundle.com";
+/// Every request is under this path, so cookies scoped to other paths stay out.
+const COOKIE_PATH: &str = "/api/v1/";
 const SESSION_COOKIE: &str = "_simpleauth_sess";
 const SECRET_KEY: &str = "HUMBLE_COOKIES_FILE";
 const UA: &str = "library-inventory/0.1";
@@ -47,7 +49,8 @@ struct Order {
     product: Product,
     #[serde(default)]
     created: Option<String>,
-    #[serde(default)]
+    // Required: an error object or truncated payload must fail the order, not
+    // read as an order with no books (which would let the sweep delete them).
     subproducts: Vec<Subproduct>,
 }
 
@@ -257,7 +260,7 @@ fn session_cookie(ctx: &RunContext) -> Result<String, ConnectorError> {
             "cannot read {SECRET_KEY} ({path}): {e} — sign in to Humble Bundle again"
         ))
     })?;
-    let header = dbs_connector_support::cookie_header(&text, COOKIE_HOST, now_unix());
+    let header = dbs_connector_support::cookie_header(&text, COOKIE_HOST, COOKIE_PATH, now_unix());
     if !header.contains(&format!("{SESSION_COOKIE}=")) {
         return Err(ConnectorError::Auth(format!(
             "no live {SESSION_COOKIE} cookie in {path} — sign in to Humble Bundle again"

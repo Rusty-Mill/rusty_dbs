@@ -97,11 +97,11 @@ impl ManningConnector {
             ConnectorError::Config("Manning connector requires managed HTTP".into())
         })?;
         let cookie = session_cookie(ctx)?;
-        let books = parse_dashboard(&self.dashboard(http, &cookie)?)?;
+        let (books, complete) = parse_dashboard(&self.dashboard(http, &cookie)?)?;
 
         let live: HashSet<String> = books.keys().cloned().collect();
         let mut out: Vec<FetchEvent> = books.into_values().map(FetchEvent::Item).collect();
-        if !live.is_empty() {
+        if complete && !live.is_empty() {
             out.push(FetchEvent::ReconcileMarker(ReconcileMarker::new(live)));
         }
         Ok(out)
@@ -118,7 +118,7 @@ fn session_cookie(ctx: &RunContext) -> Result<String, ConnectorError> {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64);
-    let header = dbs_connector_support::cookie_header(&text, COOKIE_HOST, now);
+    let header = dbs_connector_support::cookie_header(&text, COOKIE_HOST, "/dashboard/index", now);
     if header.is_empty() {
         return Err(ConnectorError::Auth(format!(
             "no live {COOKIE_HOST} cookies in {path} — sign in to Manning again"
@@ -161,8 +161,10 @@ fn normalize_title(t: &str) -> String {
         .to_lowercase()
 }
 
-/// `external_id -> item` for every row of the dashboard's product table.
-fn parse_dashboard(html: &str) -> Result<BTreeMap<String, BackupItem>, ConnectorError> {
+/// `external_id -> item` for every row of the dashboard's product table, and
+/// whether every row was read (an untitled row cannot be, so deletion
+/// detection must not trust the result). Rows sharing an identity fail.
+fn parse_dashboard(html: &str) -> Result<(BTreeMap<String, BackupItem>, bool), ConnectorError> {
     let doc = Html::parse_document(html);
     if doc.select(&selector("#productTable")).next().is_none() {
         return Err(logged_out());
@@ -173,6 +175,7 @@ fn parse_dashboard(html: &str) -> Result<BTreeMap<String, BackupItem>, Connector
         selector("form.download-form"),
     );
     let mut books = BTreeMap::new();
+    let mut complete = true;
     for row in doc.select(&rows) {
         let title = row
             .select(&title_sel)
@@ -180,6 +183,7 @@ fn parse_dashboard(html: &str) -> Result<BTreeMap<String, BackupItem>, Connector
             .map(|el| el.text().collect::<String>().trim().to_string())
             .unwrap_or_default();
         if title.is_empty() {
+            complete = false;
             continue;
         }
         let meap = matches!(row.value().attr("data-is-meap"), Some("true" | "1"));
@@ -195,15 +199,20 @@ fn parse_dashboard(html: &str) -> Result<BTreeMap<String, BackupItem>, Connector
         );
         let raw = json!({"title": title, "source": "manning", "source_id": slug, "is_meap": meap});
         let Ok(mut item) = BackupItem::new(id.clone(), "book", raw) else {
+            complete = false;
             continue;
         };
         item.title = Some(title);
         item.tags = std::iter::once("manning".to_string())
             .chain(meap.then(|| "meap".to_string()))
             .collect();
-        books.insert(id, item);
+        if books.insert(id.clone(), item).is_some() {
+            return Err(ConnectorError::Contract(format!(
+                "two Manning rows share identity {id:?}; refusing a partial view"
+            )));
+        }
     }
-    Ok(books)
+    Ok((books, complete))
 }
 
 impl Connector for ManningConnector {

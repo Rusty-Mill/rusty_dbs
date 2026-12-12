@@ -33,6 +33,7 @@ use serde_json::json;
 
 const DEFAULT_BASE_URL: &str = "https://subscription.packtpub.com";
 const COOKIE_HOST: &str = "subscription.packtpub.com";
+const COOKIE_PATH: &str = "/api/entitlements/users/me/owned";
 const SESSION_COOKIE: &str = "packt_session";
 const XSRF_COOKIE: &str = "XSRF-TOKEN";
 const SECRET_KEY: &str = "PACKT_COOKIES_FILE";
@@ -157,8 +158,17 @@ impl PacktConnector {
             let page = self.get_page(http, &auth, offset)?;
             let len = page.data.len();
             for entry in page.data {
-                if let Some((id, item)) = to_item(entry) {
-                    books.insert(id, item);
+                let Some((id, item)) = to_item(entry) else {
+                    continue;
+                };
+                // The same entry may reappear when pages shift; two different
+                // entries sharing a fallback identity are ambiguous.
+                if let Some(prev) = books.insert(id.clone(), item.clone()) {
+                    if prev.raw != item.raw {
+                        return Err(ConnectorError::Contract(format!(
+                            "two Packt entries share identity {id:?}; refusing a partial view"
+                        )));
+                    }
                 }
             }
             offset += len;
@@ -194,7 +204,7 @@ impl Auth {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_secs() as i64);
-        let cookie = dbs_connector_support::cookie_header(&text, COOKIE_HOST, now);
+        let cookie = dbs_connector_support::cookie_header(&text, COOKIE_HOST, COOKIE_PATH, now);
         let value = |name: &str| {
             cookie
                 .split("; ")

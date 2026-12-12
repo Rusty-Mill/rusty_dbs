@@ -199,3 +199,41 @@ fn declares_cookie_capture_for_its_own_secret() {
         ("browser_cookies", SECRET_KEY)
     );
 }
+
+#[test]
+fn distinct_entries_sharing_a_fallback_identity_fail_closed() {
+    let mut server = mockito::Server::new();
+    let same = |cover: &str| json!({"productName": "Same Title", "simplifiedProduct": {"coverImage": cover}});
+    let _p = page_mock(&mut server, 0, vec![same("a.jpg"), same("b.jpg")], Some(2));
+    let jar = jar_file("collide", GOOD_JAR);
+    let ev = run(&server, &ctx(Some(&jar)));
+    assert!(matches!(ev.as_slice(), [Err(ConnectorError::Contract(_))]));
+}
+
+#[test]
+fn the_same_entry_repeated_is_not_a_collision() {
+    let mut server = mockito::Server::new();
+    let _p = page_mock(
+        &mut server,
+        0,
+        vec![entry("9781", "Rust"), entry("9781", "Rust")],
+        Some(2),
+    );
+    let jar = jar_file("repeat", GOOD_JAR);
+    assert_eq!(items(&run(&server, &ctx(Some(&jar)))).len(), 1);
+}
+
+#[test]
+fn host_only_and_other_path_cookies_are_not_sent() {
+    let mut server = mockito::Server::new();
+    let _p = page_mock(&mut server, 0, vec![entry("9781", "Rust")], Some(1));
+    let jar = jar_file(
+        "scope",
+        &format!(
+            "{GOOD_JAR}packtpub.com\tFALSE\t/\tTRUE\t0\tpackt_session\troot\n\
+             .packtpub.com\tTRUE\t/login\tTRUE\t0\tXSRF-TOKEN\tlogin-only\n"
+        ),
+    );
+    // The page mock only matches `packt_session=sess; XSRF-TOKEN=xs`.
+    assert_eq!(items(&run(&server, &ctx(Some(&jar)))).len(), 1);
+}
