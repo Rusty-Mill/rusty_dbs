@@ -19,6 +19,8 @@
 //! view must not sweep) and when the account lists no orders at all (an
 //! expired session can look like an empty one).
 
+pub mod bundles;
+
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};

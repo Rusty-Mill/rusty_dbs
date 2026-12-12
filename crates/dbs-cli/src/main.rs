@@ -92,6 +92,22 @@ enum BooksCommand {
         #[arg(long = "json")]
         json_out: bool,
     },
+    /// Check a Humble Bundle books bundle against the books you already hold,
+    /// before buying. Reads public pages only; needs no sign-in.
+    CheckBundle {
+        /// A bundle page, e.g. https://www.humblebundle.com/books/<slug>.
+        #[arg(required_unless_present = "active", conflicts_with = "active")]
+        url: Option<String>,
+        /// Check every bundle currently on sale in the Books listing instead.
+        #[arg(long)]
+        active: bool,
+        /// With --active: skip bundles whose name contains this (repeatable).
+        #[arg(long = "exclude", requires = "active")]
+        exclude: Vec<String>,
+        /// Include titles that look like fiction or comics (hidden by default).
+        #[arg(long)]
+        fiction: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -523,6 +539,12 @@ fn main() {
         ),
         Command::Books { action } => match action {
             BooksCommand::Duplicates { json_out } => cmd_books_duplicates(&cli.config, json_out),
+            BooksCommand::CheckBundle {
+                url,
+                active,
+                exclude,
+                fiction,
+            } => cmd_books_check_bundle(&cli.config, url, active, &exclude, fiction),
         },
         Command::Stats { json_out } => cmd_stats(&cli.config, json_out),
         Command::Export {

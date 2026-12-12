@@ -11,6 +11,10 @@ yet, so everything so far is under Unreleased.
 ## [Unreleased]
 
 ### Added
+- **`dbs books check-bundle`** (phase 5c of the Library port): checks a Humble Bundle books
+  bundle (`<url>`, or `--active` for everything on sale, with `--exclude TERM`) against the books
+  you hold, before buying. Public pages only, no sign-in; fiction/comic titles hidden unless
+  `--fiction`. Parsers live in `dbs_connector_humble::bundles`.
 - **`dbs books duplicates`** (phase 5b of the Library port): lists books you hold in more than
   one source, by ISBN, then normalised title, then fuzzy title (a confirmed different ISBN vetoes
   only the fuzzy tier). The matching lives in a new pure crate, `dbs-books`.

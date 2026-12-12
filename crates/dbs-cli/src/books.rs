@@ -1,7 +1,11 @@
 //! `dbs books` command handlers: queries over the book items the ebook
 //! connectors (`humble`, `packt`, `manning`, `ebook_csv`, `library`) store.
 
-use dbs_books::{cross_source_duplicates, Book};
+use dbs_books::{cross_source_duplicates, find_owned, Book};
+use dbs_connector_humble::bundles::{
+    fetch_active_bundle_urls, fetch_bundle_contents, is_fiction_or_comic, matches_excluded,
+    BundleContents,
+};
 use dbs_core::{ExportQuery, ItemRow, Storage};
 use serde_json::{json, Value};
 
@@ -96,6 +100,110 @@ pub(super) fn cmd_books_duplicates(config_path: &Path, json_out: bool) -> i32 {
     0
 }
 
+/// One bundle's report: printable lines plus counts.
+#[derive(Debug, PartialEq, Eq)]
+struct BundleReport {
+    lines: Vec<String>,
+    owned: usize,
+    total: usize,
+    hidden: usize,
+}
+
+/// Compares each ebook in `bundle` with `owned`. Titles that read as fiction
+/// or comics are left out (counted in `hidden`) unless `include_fiction`.
+fn report_bundle(bundle: &BundleContents, owned: &[Book], include_fiction: bool) -> BundleReport {
+    let mut report = BundleReport {
+        lines: Vec::new(),
+        owned: 0,
+        total: 0,
+        hidden: 0,
+    };
+    for item in &bundle.items {
+        if !include_fiction && is_fiction_or_comic(&item.title) {
+            report.hidden += 1;
+            continue;
+        }
+        report.total += 1;
+        let candidate = Book {
+            source: "bundle".to_string(),
+            id: item.title.clone(),
+            title: item.title.clone(),
+            isbn: None,
+        };
+        match find_owned(owned, &candidate).first() {
+            Some((have, reason)) => {
+                report.owned += 1;
+                report.lines.push(format!(
+                    "  OWNED  {}  (you have \"{}\" in {}: {reason})",
+                    item.title, have.title, have.source
+                ));
+            }
+            None => report.lines.push(format!("  new    {}", item.title)),
+        }
+    }
+    report
+}
+
+/// `dbs books check-bundle`: which of a bundle's books you already hold.
+pub(super) fn cmd_books_check_bundle(
+    config_path: &Path,
+    url: Option<String>,
+    active: bool,
+    exclude: &[String],
+    include_fiction: bool,
+) -> i32 {
+    let cfg = match load_config(config_path) {
+        Ok(cfg) => cfg,
+        Err(e) => return report_config_error(&e),
+    };
+    let mut storage = match SqliteStorage::open(&cfg.database_location()) {
+        Ok(s) => s,
+        Err(e) => return report_config_error(&e),
+    };
+    if let Err(e) = storage.migrate() {
+        return report_config_error(&e);
+    }
+    let owned = match load_books(&storage) {
+        Ok(b) => b,
+        Err(e) => return report_config_error(&e),
+    };
+    let urls = match (url, active) {
+        (Some(u), false) => vec![u],
+        _ => match fetch_active_bundle_urls() {
+            Ok(u) => u,
+            Err(e) => {
+                eprintln!("cannot list bundles: {e}");
+                return 1;
+            }
+        },
+    };
+    let mut failed = 0;
+    for (i, url) in urls.iter().enumerate() {
+        if i > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(400)); // be polite
+        }
+        match fetch_bundle_contents(url) {
+            Ok(bundle) if matches_excluded(&bundle.bundle_name, exclude) => {}
+            Ok(bundle) => {
+                let r = report_bundle(&bundle, &owned, include_fiction);
+                println!("== {} ({url})", bundle.bundle_name);
+                r.lines.iter().for_each(|l| println!("{l}"));
+                let hidden = if r.hidden > 0 {
+                    format!(", {} fiction/comic title(s) hidden", r.hidden)
+                } else {
+                    String::new()
+                };
+                println!("   {} of {} already owned{hidden}\n", r.owned, r.total);
+            }
+            Err(e) => {
+                failed += 1;
+                eprintln!("{url}: {e}");
+            }
+        }
+    }
+    i32::from(failed > 0 && failed == urls.len())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -108,6 +216,43 @@ mod tests {
         r.insert("title".into(), title.map_or(Value::Null, |t| json!(t)));
         r.insert("raw".into(), raw);
         r
+    }
+
+    fn bundle() -> BundleContents {
+        use dbs_connector_humble::bundles::BundleItem;
+        let item = |t: &str| BundleItem {
+            title: t.to_string(),
+            authors: Vec::new(),
+        };
+        BundleContents {
+            bundle_name: "B".into(),
+            items: vec![
+                item("Programming Rust"),
+                item("Kubernetes Patterns"),
+                item("Saga (Graphic Novel)"),
+            ],
+        }
+    }
+
+    fn owned() -> Vec<Book> {
+        vec![Book {
+            source: "packt".into(),
+            id: "1".into(),
+            title: "Programming Rust, 2nd Edition".into(),
+            isbn: None,
+        }]
+    }
+
+    #[test]
+    fn a_bundle_report_marks_owned_titles_and_hides_fiction_by_default() {
+        let r = report_bundle(&bundle(), &owned(), false);
+        assert_eq!((r.owned, r.total, r.hidden), (1, 2, 1));
+        assert!(
+            r.lines[0].starts_with("  OWNED  Programming Rust") && r.lines[0].contains("in packt")
+        );
+        assert_eq!(r.lines[1], "  new    Kubernetes Patterns");
+        let all = report_bundle(&bundle(), &owned(), true);
+        assert_eq!((all.total, all.hidden), (3, 0));
     }
 
     #[test]

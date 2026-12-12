@@ -118,3 +118,48 @@ fn an_empty_database_reports_no_duplicates() {
     assert!(out.status.success());
     assert!(String::from_utf8_lossy(&out.stdout).contains("No duplicates across 0 books."));
 }
+
+#[test]
+fn check_bundle_rejects_non_humble_urls_without_any_request() {
+    let dir = temp_dir("bundle-url");
+    let cfg = write_config(&dir);
+    let out = run(
+        &dir,
+        &cfg,
+        &["books", "check-bundle", "https://evil.example.com/books/x"],
+    );
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("not an https humblebundle.com URL"));
+}
+
+#[test]
+fn check_bundle_needs_a_url_or_active_and_exclude_needs_active() {
+    let dir = temp_dir("bundle-args");
+    let cfg = write_config(&dir);
+    assert!(!run(&dir, &cfg, &["books", "check-bundle"]).status.success());
+    assert!(!run(
+        &dir,
+        &cfg,
+        &[
+            "books",
+            "check-bundle",
+            "https://humblebundle.com/x",
+            "--exclude",
+            "a"
+        ]
+    )
+    .status
+    .success());
+    assert!(!run(
+        &dir,
+        &cfg,
+        &[
+            "books",
+            "check-bundle",
+            "https://humblebundle.com/x",
+            "--active"
+        ]
+    )
+    .status
+    .success());
+}
