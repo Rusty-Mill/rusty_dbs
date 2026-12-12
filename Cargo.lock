@@ -529,6 +529,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "dbs-connector-library"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "dbs-connector-support",
+ "dbs-core",
+ "rusqlite",
+ "serde_json",
+]
+
+[[package]]
 name = "dbs-connector-mastodon"
 version = "0.1.0"
 dependencies = [

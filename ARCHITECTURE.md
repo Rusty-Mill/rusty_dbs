@@ -16,7 +16,7 @@ of ports; each has one production adapter today.
 
 | Port | Adapter(s) | Notes |
 | ---- | ---------- | ----- |
-| `Connector` (`dbs-core::connector`) | 14 `dbs-connector-<type>` crates, each compiled to its own subprocess binary | The plugin contract every backup source implements: `open`/`fetch`/`close`/`configure`/`capabilities`. Never called in-process by the host — see [ADR-0001](./docs/adr/0001-dynamic-plugin-registry.md). |
+| `Connector` (`dbs-core::connector`) | 15 `dbs-connector-<type>` crates, each compiled to its own subprocess binary | The plugin contract every backup source implements: `open`/`fetch`/`close`/`configure`/`capabilities`. Never called in-process by the host — see [ADR-0001](./docs/adr/0001-dynamic-plugin-registry.md). |
 | `ConnectorRunner` (`dbs-core::service`) | `SubprocessRunner` (`dbs-core::run_stream`) | Spawns a connector binary, writes its `WireRunContext`, streams `FetchEvent`s back. `UnimplementedRunner` (test-only) is the other implementation. |
 | `Storage` (`dbs-core::storage`) | `SqliteStorage` | Upsert/classify, revision history, soft-delete sweep, FTS5 search, browse/query, metrics, maintenance (VACUUM/snapshot). |
 | `Exporter` / `ExportSource` (`dbs-core::export`) | `JsonExporter`, `NdjsonExporter`, `CsvExporter`, `MarkdownExporter`, `ArchiveExporter`, `ObsidianExporter`, `WikiExporter` | One item stream in, one output format out — `dbs export --format <name>` and the `/api/export` route both drive the same trait. |
@@ -42,7 +42,7 @@ crates/
                             background-job manager, scheduler
   dbs-research/            `dbs research` — ad-hoc NotebookLM pipelines,
                             not part of the backup path
-  dbs-connector-*/         14 crates (raindrop, github, pinboard, readwise,
+  dbs-connector-*/         15 crates (library, raindrop, github, pinboard, readwise,
                             mastodon, bluesky, spotify, pocketcasts,
                             podcast, vimeo, udemy, reddit, skool, youtube),
                             each a standalone `dbs-connector-<type>` binary
