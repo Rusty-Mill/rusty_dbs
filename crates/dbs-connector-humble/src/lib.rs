@@ -401,6 +401,9 @@ impl HumbleConnector {
                 }
                 live.insert(machine_name.clone());
                 out.push(Ok(FetchEvent::Item(item)));
+            } else {
+                // A blank identity cannot be stored; the view is incomplete.
+                partial = true;
             }
         }
         if let Some(e) = &enricher {

@@ -295,3 +295,22 @@ fn without_enrich_there_is_no_checkpoint_and_no_outside_request() {
         .iter()
         .any(|e| matches!(e, Ok(FetchEvent::Checkpoint(_)))));
 }
+
+#[test]
+fn a_book_with_a_blank_identity_is_skipped_and_withholds_the_marker() {
+    let mut server = mockito::Server::new();
+    let _l = mock_list(&mut server, &["k1"]);
+    let _o = mock_order(
+        &mut server,
+        "k1",
+        &order_json(
+            "B",
+            "2020-01-01T00:00:00",
+            &[("Good", "good", &["epub"]), ("Blank", "  ", &["epub"])],
+        ),
+    );
+    let jar = jar_file("blank", GOOD_JAR);
+    let events = run(&server, &ctx(Some(&jar)));
+    assert_eq!(items(&events).len(), 1);
+    assert!(!has_marker(&events));
+}
