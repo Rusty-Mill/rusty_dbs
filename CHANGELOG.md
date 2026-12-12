@@ -11,6 +11,9 @@ yet, so everything so far is under Unreleased.
 ## [Unreleased]
 
 ### Added
+- **Ebook CSV connector** (`dbs-connector-ebook-csv`): backs up ebooks listed in a CSV
+  (`title,authors,isbn,formats`): a Kindle export, or hand-kept entries via a second source
+  (phase 4 of the Library port). Config: `path`, `store`. Extras build; not in default members.
 - **Manning connector** (`dbs-connector-manning`): reads the books and MEAPs you own from your
   account dashboard (phase 3 of the Library port). Same "Sign in here" cookie capture
   (`MANNING_COOKIES_FILE`). A dashboard with no product table is an Auth error, not an empty

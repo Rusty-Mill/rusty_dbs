@@ -517,6 +517,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "dbs-connector-ebook-csv"
+version = "0.1.0"
+dependencies = [
+ "csv",
+ "dbs-connector-support",
+ "dbs-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "dbs-connector-github"
 version = "0.1.0"
 dependencies = [
