@@ -11,6 +11,11 @@ yet, so everything so far is under Unreleased.
 ## [Unreleased]
 
 ### Added
+- **Humble Bundle connector** (`dbs-connector-humble`): live fetch of the ebooks you own
+  (phase 1 of porting baileyrd/Library's fetching into dbs). Signs in through the
+  existing "Sign in here" capture (`HUMBLE_COOKIES_FILE`); one `book` item per ebook,
+  formats merged across orders. Shared `cookie_header` helper in `dbs-connector-support`.
+  Extras build; not in the default members.
 - **Library connector** (`dbs-connector-library`): backs up the ebook inventory
   database kept by [baileyrd/Library](https://github.com/baileyrd/Library) as
   `book` items, read-only. Set `db_path` under `[sources.NAME]` if it is not in
