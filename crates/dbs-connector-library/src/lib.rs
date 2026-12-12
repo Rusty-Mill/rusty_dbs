@@ -17,6 +17,8 @@
 //! then `source:title:<normalized_title>` for manual entries. The row's
 //! autoincrement `id` and `created_at` are deliberately left out of `raw`:
 //! they churn on a rebuild without being real edits.
+//! Identity never depends on other rows; two rows deriving the same identity
+//! fail the whole scan before anything is emitted (fail closed).
 //!
 //! Config (`[sources.NAME]`): `db_path` — defaults to Library's own
 //! `$XDG_DATA_HOME/library-inventory/library.db`.
@@ -252,22 +254,24 @@ impl Connector for LibraryConnector {
         let mut out = Vec::with_capacity(books.len() + 2);
         let mut live_ids = HashSet::new();
         for b in &books {
-            // Two rows can share a fallback identity (e.g. same title from
-            // a manual entry); disambiguate by row id rather than let one
-            // silently overwrite the other.
-            let mut id = external_id(b);
-            if live_ids.contains(&id) {
-                id = format!("{id}#{}", b.id);
+            // Identity depends only on the row itself, never on which other
+            // rows exist. Any collision is ambiguous, so fail the whole scan
+            // before anything is emitted: a partial or merged view must not
+            // reach storage or the reconcile sweep.
+            let id = external_id(b);
+            if !live_ids.insert(id.clone()) {
+                return Box::new(std::iter::once(Err(ConnectorError::Contract(format!(
+                    "library row {} has ambiguous identity {id:?} (shared with another row); \
+                     give the entries distinct source ids or ISBNs",
+                    b.id
+                )))));
             }
-            // Fail closed: a row we cannot represent must not be dropped
-            // quietly, or the reconcile marker would soft-delete it.
             let Some(item) = to_item(b, id) else {
                 return Box::new(std::iter::once(Err(ConnectorError::Contract(format!(
                     "library row {} has an empty identity; refusing partial read",
                     b.id
                 )))));
             };
-            live_ids.insert(item.external_id().to_string());
             out.push(Ok(FetchEvent::Item(item)));
         }
         out.push(Ok(FetchEvent::Checkpoint(Checkpoint {
@@ -386,8 +390,23 @@ mod tests {
             .any(|e| matches!(e, FetchEvent::ReconcileMarker(_))));
     }
 
+    fn fetch_all(c: &mut LibraryConnector, mode: &str) -> Vec<Result<FetchEvent, ConnectorError>> {
+        let ctx = ctx(mode);
+        let v: Vec<_> = c.fetch(&ctx).collect();
+        v
+    }
+
+    fn live_ids(evs: &[FetchEvent]) -> HashSet<String> {
+        evs.iter()
+            .filter_map(|e| match e {
+                FetchEvent::Item(i) => Some(i.external_id().to_string()),
+                _ => None,
+            })
+            .collect()
+    }
+
     #[test]
-    fn duplicate_fallback_identities_stay_distinct() {
+    fn ambiguous_identities_fail_the_whole_scan_before_any_item() {
         let db = TempDb::new(
             "dups",
             &[
@@ -395,15 +414,30 @@ mod tests {
                 ("Same", None, "manual", None),
             ],
         );
-        let evs = events(&mut db.connector(), "full");
-        let ids: HashSet<String> = evs
-            .iter()
-            .filter_map(|e| match e {
-                FetchEvent::Item(i) => Some(i.external_id().to_string()),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(ids.len(), 2);
+        let out = fetch_all(&mut db.connector(), "full");
+        assert_eq!(out.len(), 1);
+        assert!(matches!(out[0], Err(ConnectorError::Contract(_))));
+    }
+
+    #[test]
+    fn ids_do_not_depend_on_other_rows_and_never_alias_suffix_like_ids() {
+        // A source id that looks like a disambiguation suffix is just an id.
+        let two = TempDb::new(
+            "two",
+            &[
+                ("Same", Some("x"), "packt", None),
+                ("Same", Some("x#2"), "packt", None),
+            ],
+        );
+        let both = live_ids(&events(&mut two.connector(), "full"));
+        assert_eq!(
+            both,
+            HashSet::from(["packt:x".to_string(), "packt:x#2".to_string()])
+        );
+        // Removing one row leaves the survivor's identity unchanged.
+        let one = TempDb::new("one", &[("Same", Some("x#2"), "packt", None)]);
+        let after = live_ids(&events(&mut one.connector(), "full"));
+        assert_eq!(after, HashSet::from(["packt:x#2".to_string()]));
     }
 
     #[test]
