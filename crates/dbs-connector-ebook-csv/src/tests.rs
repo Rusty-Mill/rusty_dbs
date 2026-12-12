@@ -127,3 +127,19 @@ fn store_option_labels_items_and_bad_options_are_rejected() {
         .configure(&HashMap::from([("store".to_string(), json!(" "))]))
         .is_err());
 }
+
+#[test]
+fn enrich_option_is_read_and_validated() {
+    let p = csv_file("enrich-opt", "title\nA\n");
+    let mut c = connector(&p);
+    c.configure(&HashMap::from([
+        ("enrich".to_string(), json!(true)),
+        ("enrich_limit".to_string(), json!(7)),
+    ]))
+    .unwrap();
+    assert!(c.enrich.enabled && c.enrich.limit == 7);
+    assert!(c
+        .configure(&HashMap::from([("enrich".to_string(), json!("x"))]))
+        .is_err());
+    assert!(c.config_schema()["properties"]["enrich"].is_object());
+}

@@ -699,8 +699,11 @@ name = "dbs-connector-support"
 version = "0.1.0"
 dependencies = [
  "dbs-core",
+ "mockito",
  "reqwest",
+ "serde",
  "serde_json",
+ "strsim",
 ]
 
 [[package]]

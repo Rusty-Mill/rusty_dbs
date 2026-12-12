@@ -240,3 +240,58 @@ fn format_names_are_normalised() {
     assert_eq!(normalize_format("PDF (HD)"), "pdf");
     assert_eq!(normalize_format(" EPUB "), "epub");
 }
+
+#[test]
+fn enrich_fills_authors_and_remembers_lookups_in_a_checkpoint() {
+    let mut server = mockito::Server::new();
+    let _l = mock_list(&mut server, &["k1"]);
+    let _o = mock_order(
+        &mut server,
+        "k1",
+        &order_json(
+            "B",
+            "2020-01-01T00:00:00",
+            &[("Programming Rust", "programming_rust", &["epub"])],
+        ),
+    );
+    let _s = server
+        .mock("GET", mockito::Matcher::Regex("^/search.json".into()))
+        .with_body(
+            json!({"docs": [{"title": "Programming Rust", "author_name": ["Jim Blandy"]}]})
+                .to_string(),
+        )
+        .create();
+    let jar = jar_file("enrich", GOOD_JAR);
+    let mut c = HumbleConnector::new().with_base_url(server.url());
+    c.enrich.enabled = true;
+    c.enrich.search_base = server.url();
+    c.enrich.delay = std::time::Duration::ZERO;
+    let events: Vec<_> = c.fetch(&ctx(Some(&jar))).collect();
+    let items = items(&events);
+    assert_eq!(items[0].raw["authors"], json!(["Jim Blandy"]));
+    let cp = events
+        .iter()
+        .find_map(|e| match e {
+            Ok(FetchEvent::Checkpoint(cp)) => Some(cp),
+            _ => None,
+        })
+        .expect("a checkpoint carrying the lookup memory");
+    assert!(cp.cursor.value["book_enrich"]["programming_rust"].is_object());
+    assert!(has_marker(&events));
+}
+
+#[test]
+fn without_enrich_there_is_no_checkpoint_and_no_outside_request() {
+    let mut server = mockito::Server::new();
+    let _l = mock_list(&mut server, &["k1"]);
+    let _o = mock_order(
+        &mut server,
+        "k1",
+        &order_json("B", "2020-01-01T00:00:00", &[("One", "one", &["epub"])]),
+    );
+    let jar = jar_file("noenrich", GOOD_JAR);
+    let events = run(&server, &ctx(Some(&jar)));
+    assert!(!events
+        .iter()
+        .any(|e| matches!(e, Ok(FetchEvent::Checkpoint(_)))));
+}

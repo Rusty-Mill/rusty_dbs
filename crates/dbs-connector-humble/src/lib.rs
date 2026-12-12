@@ -20,9 +20,10 @@
 //! expired session can look like an empty one).
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use dbs_connector_support::{EnrichConfig, Enricher};
 use dbs_core::{
     BackupItem, Capabilities, Connector, ConnectorError, FetchEvent, ItemKind, ManagedHttpClient,
     ReconcileMarker, RunContext,
@@ -90,6 +91,7 @@ struct Book {
 
 pub struct HumbleConnector {
     base_url: String,
+    enrich: EnrichConfig,
     secret_keys: Vec<String>,
     item_kinds: Vec<ItemKind>,
     auth_capture: dbs_core::AuthCapture,
@@ -105,6 +107,7 @@ impl HumbleConnector {
     pub fn new() -> Self {
         Self {
             base_url: DEFAULT_BASE_URL.to_string(),
+            enrich: EnrichConfig::default(),
             secret_keys: vec![SECRET_KEY.to_string()],
             item_kinds: vec![ItemKind {
                 name: "book".to_string(),
@@ -230,6 +233,10 @@ fn to_item(machine_name: &str, b: &Book) -> Option<BackupItem> {
         "source": "humble_bundle",
         "source_id": machine_name,
         "formats": formats,
+        // Humble exposes none of these; `enrich = true` can fill them.
+        "authors": [],
+        "isbn": null,
+        "cover_url": null,
         "orders": orders,
         "acquired_at": b.created,
     });
@@ -325,6 +332,14 @@ impl Connector for HumbleConnector {
         }
     }
 
+    fn config_schema(&self) -> Value {
+        json!({"type": "object", "properties": EnrichConfig::schema_properties()})
+    }
+
+    fn configure(&mut self, options: &HashMap<String, Value>) -> Result<(), ConnectorError> {
+        self.enrich.configure(options)
+    }
+
     fn fetch<'a>(
         &'a mut self,
         ctx: &'a RunContext,
@@ -374,13 +389,21 @@ impl HumbleConnector {
             }
         }
 
-        let mut out = Vec::with_capacity(books.len() + 1);
+        let mut enricher = Enricher::new(&self.enrich, ctx);
+        let mut out = Vec::with_capacity(books.len() + 2);
         let mut live = HashSet::new();
         for (machine_name, book) in &books {
-            if let Some(item) = to_item(machine_name, book) {
+            if let Some(mut item) = to_item(machine_name, book) {
+                if let Some(e) = enricher.as_mut() {
+                    e.apply(&mut item);
+                }
                 live.insert(machine_name.clone());
                 out.push(Ok(FetchEvent::Item(item)));
             }
+        }
+        if let Some(e) = &enricher {
+            let note = format!("{} books", live.len());
+            out.push(Ok(FetchEvent::Checkpoint(e.checkpoint(Value::Null, &note))));
         }
         if !partial {
             out.push(Ok(FetchEvent::ReconcileMarker(ReconcileMarker::new(live))));

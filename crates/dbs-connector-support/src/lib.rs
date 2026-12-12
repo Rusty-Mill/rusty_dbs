@@ -35,6 +35,7 @@
 //! `dbs-connector-<type>` binaries, which depend on both it and
 //! `dbs-core`.
 
+pub mod book_enrich;
 pub mod cookies_txt;
 pub mod python_launch;
 pub mod spawn;
@@ -43,6 +44,7 @@ pub mod subprocess_main;
 pub mod tiptap;
 pub mod watchdog;
 
+pub use book_enrich::{EnrichConfig, Enricher};
 pub use cookies_txt::cookie_header;
 pub use python_launch::{
     find_python, run_python_script, run_python_script_echoing, run_python_script_using,

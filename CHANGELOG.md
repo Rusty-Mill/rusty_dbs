@@ -11,6 +11,11 @@ yet, so everything so far is under Unreleased.
 ## [Unreleased]
 
 ### Added
+- **Optional Open Library enrichment** for the Humble, Packt, Manning and ebook CSV connectors
+  (phase 5a of the Library port): `enrich = true` fills missing authors, ISBN and cover, never
+  overwriting what the store gave, only on a close fuzzy title match. Off by default (it sends
+  titles to openlibrary.org); capped per run (`enrich_limit`, default 100) and remembered in the
+  source's cursor, so there is no extra store and daily runs finish the backlog gradually.
 - **Ebook CSV connector** (`dbs-connector-ebook-csv`): backs up ebooks listed in a CSV
   (`title,authors,isbn,formats`): a Kindle export, or hand-kept entries via a second source
   (phase 4 of the Library port). Config: `path`, `store`. Extras build; not in default members.

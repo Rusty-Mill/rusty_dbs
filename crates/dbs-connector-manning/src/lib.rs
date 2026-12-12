@@ -21,15 +21,16 @@
 //! the account; it is withheld when the table is present but empty.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use dbs_connector_support::{EnrichConfig, Enricher};
 use dbs_core::{
     AuthCapture, BackupItem, Capabilities, Connector, ConnectorError, FetchEvent, ItemKind,
     ManagedHttpClient, ReconcileMarker, RunContext,
 };
 use scraper::{Html, Selector};
-use serde_json::json;
+use serde_json::{json, Value};
 
 const DEFAULT_BASE_URL: &str = "https://www.manning.com";
 const DASHBOARD_PATH: &str = "/dashboard/index?filter=book&max=999&order=lastUpdated&sort=desc";
@@ -39,6 +40,7 @@ const UA: &str = "library-inventory/0.1";
 
 pub struct ManningConnector {
     base_url: String,
+    enrich: EnrichConfig,
     secret_keys: Vec<String>,
     item_kinds: Vec<ItemKind>,
     auth_capture: AuthCapture,
@@ -54,6 +56,7 @@ impl ManningConnector {
     pub fn new() -> Self {
         Self {
             base_url: DEFAULT_BASE_URL.to_string(),
+            enrich: EnrichConfig::default(),
             secret_keys: vec![SECRET_KEY.to_string()],
             item_kinds: vec![ItemKind {
                 name: "book".to_string(),
@@ -97,10 +100,18 @@ impl ManningConnector {
             ConnectorError::Config("Manning connector requires managed HTTP".into())
         })?;
         let cookie = session_cookie(ctx)?;
-        let (books, complete) = parse_dashboard(&self.dashboard(http, &cookie)?)?;
+        let (mut books, complete) = parse_dashboard(&self.dashboard(http, &cookie)?)?;
 
+        let mut enricher = Enricher::new(&self.enrich, ctx);
+        if let Some(e) = enricher.as_mut() {
+            books.values_mut().for_each(|item| e.apply(item));
+        }
         let live: HashSet<String> = books.keys().cloned().collect();
         let mut out: Vec<FetchEvent> = books.into_values().map(FetchEvent::Item).collect();
+        if let Some(e) = &enricher {
+            let note = format!("{} books", live.len());
+            out.push(FetchEvent::Checkpoint(e.checkpoint(Value::Null, &note)));
+        }
         if complete && !live.is_empty() {
             out.push(FetchEvent::ReconcileMarker(ReconcileMarker::new(live)));
         }
@@ -197,7 +208,8 @@ fn parse_dashboard(html: &str) -> Result<(BTreeMap<String, BackupItem>, bool), C
             || format!("title:{}", normalize_title(&title)),
             str::to_string,
         );
-        let raw = json!({"title": title, "source": "manning", "source_id": slug, "is_meap": meap});
+        let raw = json!({"title": title, "source": "manning", "source_id": slug, "is_meap": meap,
+            "authors": [], "isbn": null, "cover_url": null});
         let Ok(mut item) = BackupItem::new(id.clone(), "book", raw) else {
             complete = false;
             continue;
@@ -269,6 +281,14 @@ impl Connector for ManningConnector {
             paginated: false,
             ..Capabilities::default()
         }
+    }
+
+    fn config_schema(&self) -> Value {
+        json!({"type": "object", "properties": EnrichConfig::schema_properties()})
+    }
+
+    fn configure(&mut self, options: &HashMap<String, Value>) -> Result<(), ConnectorError> {
+        self.enrich.configure(options)
     }
 
     fn fetch<'a>(

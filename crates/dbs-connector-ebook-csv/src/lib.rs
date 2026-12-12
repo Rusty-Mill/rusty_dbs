@@ -20,6 +20,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 
+use dbs_connector_support::{EnrichConfig, Enricher};
 use dbs_core::{
     BackupItem, Capabilities, Connector, ConnectorError, FetchEvent, ItemKind, ReconcileMarker,
     RunContext,
@@ -41,6 +42,7 @@ struct Row {
 pub struct EbookCsvConnector {
     path: Option<PathBuf>,
     store: String,
+    enrich: EnrichConfig,
     item_kinds: Vec<ItemKind>,
 }
 
@@ -49,6 +51,7 @@ impl Default for EbookCsvConnector {
         Self {
             path: None,
             store: "kindle".to_string(),
+            enrich: EnrichConfig::default(),
             item_kinds: vec![ItemKind {
                 name: "book".to_string(),
                 display_name: "Book".to_string(),
@@ -91,7 +94,7 @@ fn to_item(row: Row, store: &str) -> Option<(String, BackupItem)> {
     let authors = split_list(&row.authors, false);
     let formats = split_list(&row.formats, true);
     let raw = json!({
-        "title": title, "authors": authors, "isbn": isbn, "formats": formats, "store": store,
+        "title": title, "authors": authors, "isbn": isbn, "formats": formats, "cover_url": null, "store": store,
     });
     let mut item = BackupItem::new(id.clone(), "book", raw).ok()?;
     item.title = Some(title);
@@ -144,6 +147,10 @@ impl Connector for EbookCsvConnector {
          ';'-separated). Set store to label the books (default kindle)."
     }
 
+    fn wants_managed_http(&self) -> bool {
+        true // only for optional Open Library enrichment
+    }
+
     fn item_kinds(&self) -> &[ItemKind] {
         &self.item_kinds
     }
@@ -162,14 +169,10 @@ impl Connector for EbookCsvConnector {
     }
 
     fn config_schema(&self) -> Value {
-        json!({
-            "type": "object",
-            "properties": {
-                "path": {"type": "string", "description": "CSV file with columns title,authors,isbn,formats."},
-                "store": {"type": "string", "default": "kindle", "description": "Label tagged on every book (e.g. kindle, manual)."}
-            },
-            "required": ["path"]
-        })
+        let mut properties = EnrichConfig::schema_properties();
+        properties["path"] = json!({"type": "string", "description": "CSV file with columns title,authors,isbn,formats."});
+        properties["store"] = json!({"type": "string", "default": "kindle", "description": "Label tagged on every book (e.g. kindle, manual)."});
+        json!({"type": "object", "properties": properties, "required": ["path"]})
     }
 
     fn configure(&mut self, options: &HashMap<String, Value>) -> Result<(), ConnectorError> {
@@ -192,24 +195,32 @@ impl Connector for EbookCsvConnector {
         if let Some(s) = text("store")? {
             self.store = s;
         }
-        Ok(())
+        self.enrich.configure(options)
     }
 
     fn fetch<'a>(
         &'a mut self,
-        _ctx: &'a RunContext,
+        ctx: &'a RunContext,
     ) -> Box<dyn Iterator<Item = Result<FetchEvent, ConnectorError>> + 'a> {
         let books = self
             .path
             .as_deref()
             .ok_or_else(|| ConnectorError::Config("set sources.<name>.path to a CSV file".into()))
             .and_then(|p| read_books(p, &self.store));
-        let books = match books {
+        let mut books = match books {
             Ok(b) => b,
             Err(e) => return Box::new(std::iter::once(Err(e))),
         };
+        let mut enricher = Enricher::new(&self.enrich, ctx);
+        if let Some(e) = enricher.as_mut() {
+            books.values_mut().for_each(|item| e.apply(item));
+        }
         let live: HashSet<String> = books.keys().cloned().collect();
         let mut out: Vec<FetchEvent> = books.into_values().map(FetchEvent::Item).collect();
+        if let Some(e) = &enricher {
+            let note = format!("{} books", live.len());
+            out.push(FetchEvent::Checkpoint(e.checkpoint(Value::Null, &note)));
+        }
         if !live.is_empty() {
             out.push(FetchEvent::ReconcileMarker(ReconcileMarker::new(live)));
         }

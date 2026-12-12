@@ -20,16 +20,17 @@
 //! session can look empty.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::thread::sleep;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use dbs_connector_support::{EnrichConfig, Enricher};
 use dbs_core::{
     AuthCapture, BackupItem, Capabilities, Connector, ConnectorError, FetchEvent, ItemKind,
     ManagedHttpClient, ReconcileMarker, RunContext,
 };
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{json, Value};
 
 const DEFAULT_BASE_URL: &str = "https://subscription.packtpub.com";
 const COOKIE_HOST: &str = "subscription.packtpub.com";
@@ -71,6 +72,7 @@ struct Simplified {
 
 pub struct PacktConnector {
     base_url: String,
+    enrich: EnrichConfig,
     page_delay: Duration,
     secret_keys: Vec<String>,
     item_kinds: Vec<ItemKind>,
@@ -87,6 +89,7 @@ impl PacktConnector {
     pub fn new() -> Self {
         Self {
             base_url: DEFAULT_BASE_URL.to_string(),
+            enrich: EnrichConfig::default(),
             page_delay: DEFAULT_PAGE_DELAY,
             secret_keys: vec![SECRET_KEY.to_string()],
             item_kinds: vec![ItemKind {
@@ -178,8 +181,16 @@ impl PacktConnector {
             }
         }
 
+        let mut enricher = Enricher::new(&self.enrich, ctx);
+        if let Some(e) = enricher.as_mut() {
+            books.values_mut().for_each(|item| e.apply(item));
+        }
         let live: HashSet<String> = books.keys().cloned().collect();
         let mut out: Vec<FetchEvent> = books.into_values().map(FetchEvent::Item).collect();
+        if let Some(e) = &enricher {
+            let note = format!("{} books", live.len());
+            out.push(FetchEvent::Checkpoint(e.checkpoint(Value::Null, &note)));
+        }
         if !live.is_empty() {
             out.push(FetchEvent::ReconcileMarker(ReconcileMarker::new(live)));
         }
@@ -270,6 +281,7 @@ fn to_item(e: Entry) -> Option<(String, BackupItem)> {
         "title": e.product_name,
         "source": "packt",
         "source_id": e.product_id,
+        "authors": [],
         "isbn": isbn,
         "cover_url": cover,
     });
@@ -333,6 +345,14 @@ impl Connector for PacktConnector {
             paginated: true,
             ..Capabilities::default()
         }
+    }
+
+    fn config_schema(&self) -> Value {
+        json!({"type": "object", "properties": EnrichConfig::schema_properties()})
+    }
+
+    fn configure(&mut self, options: &HashMap<String, Value>) -> Result<(), ConnectorError> {
+        self.enrich.configure(options)
     }
 
     fn fetch<'a>(
