@@ -65,11 +65,11 @@ pub fn open_connection(path: &str) -> Result<Connection, DbsError> {
 
 /// Snapshots an existing database (`VACUUM INTO`) beside itself as
 /// `<path>.pre-migrate-v<from>-<unix_ms>.bak` when migrations are pending.
-/// Fresh databases (nothing applied yet) and up-to-date ones are left
-/// alone. Fails closed: an error here aborts before any migration runs.
+/// Brand-new (schema-less) databases and up-to-date ones are left alone; an
+/// existing database with no migration records is backed up as `v0`. Fails closed: an error here aborts before any migration runs.
 fn backup_before_migrate(conn: &Connection, path: &str) -> Result<Option<String>, DbsError> {
     let (current, todo) = migrations::pending(conn)?;
-    if current == 0 || todo == 0 {
+    if todo == 0 || migrations::is_empty(conn)? {
         return Ok(None);
     }
     let ms = std::time::SystemTime::now()
@@ -185,16 +185,41 @@ mod tests {
     }
 
     #[test]
-    fn backup_failure_aborts_the_migration() {
+    fn backup_failure_aborts_open_connection_before_migrating() {
         let dir = tmp("fail");
-        let db = dir.join("a.sqlite3");
+        // A 238-byte name opens fine, but `<name>.pre-migrate-...bak`
+        // exceeds the 255-byte filename limit, so the snapshot must fail.
+        let db = dir.join(format!("{}.db", "a".repeat(235)));
         old_db(&db);
-        let conn = Connection::open(&db).unwrap();
-        // Destination directory does not exist, so the snapshot fails.
-        let unwritable = dir.join("missing").join("a.sqlite3");
-        let err = backup_before_migrate(&conn, unwritable.to_str().unwrap()).unwrap_err();
+        let err = open_connection(db.to_str().unwrap()).unwrap_err();
         assert!(err.to_string().contains("refusing to migrate"), "{err}");
+        let conn = Connection::open(&db).unwrap();
         assert_eq!(migrations::pending(&conn).unwrap().0, 1, "nothing migrated");
+        assert!(baks(&dir).is_empty());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn unversioned_nonempty_database_is_backed_up_as_v0() {
+        let dir = tmp("v0");
+        let db = dir.join("a.sqlite3");
+        Connection::open(&db)
+            .unwrap()
+            .execute("CREATE TABLE legacy(x)", [])
+            .unwrap();
+        drop(open_connection(db.to_str().unwrap()).unwrap());
+        let b = baks(&dir);
+        assert_eq!(b.len(), 1);
+        assert!(b[0].to_string_lossy().contains("pre-migrate-v0-"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn schema_read_failure_is_propagated_not_treated_as_empty() {
+        let dir = tmp("corrupt");
+        let db = dir.join("a.sqlite3");
+        std::fs::write(&db, vec![0xABu8; 8192]).unwrap();
+        assert!(open_connection(db.to_str().unwrap()).is_err());
         std::fs::remove_dir_all(&dir).ok();
     }
 

@@ -176,19 +176,34 @@ pub const MIGRATIONS: &[(i64, &str)] = &[
 pub const SCHEMA_VERSION: i64 = MIGRATIONS[MIGRATIONS.len() - 1].0;
 
 fn applied_versions(conn: &Connection) -> rusqlite::Result<std::collections::HashSet<i64>> {
-    let exists: bool = conn
-        .query_row(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_migrations'",
-            [],
-            |_| Ok(true),
-        )
-        .unwrap_or(false);
+    let exists = match conn.query_row(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_migrations'",
+        [],
+        |_| Ok(true),
+    ) {
+        Ok(found) => found,
+        Err(rusqlite::Error::QueryReturnedNoRows) => false,
+        Err(e) => return Err(e),
+    };
     if !exists {
         return Ok(std::collections::HashSet::new());
     }
     let mut stmt = conn.prepare("SELECT version FROM schema_migrations")?;
     let rows = stmt.query_map([], |row| row.get::<_, i64>(0))?;
     rows.collect()
+}
+
+/// True when the database holds no user schema objects at all (a brand-new
+/// file), as opposed to an existing database that merely has no migration
+/// records.
+pub fn is_empty(conn: &Connection) -> Result<bool, DbsError> {
+    conn.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'",
+        [],
+        |r| r.get::<_, i64>(0),
+    )
+    .map(|n| n == 0)
+    .map_err(|e| DbsError::Storage(format!("failed to inspect database schema: {e}")))
 }
 
 /// Highest applied version (0 for a database with none) and the number of
