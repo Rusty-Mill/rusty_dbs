@@ -408,7 +408,7 @@ impl Drop for Upload {
     }
 }
 
-/// Streams the single `file` field of an upload into `dir` (created private),
+/// Streams the single `file` field of an upload into `dir/.uploads` (created private),
 /// refusing more than [`MAX_IMPORT_BYTES`]. Waits for the slot before reading
 /// any of the body.
 pub(super) async fn read_upload(
@@ -423,13 +423,16 @@ pub(super) async fn read_upload(
         .acquire_owned()
         .await
         .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    crate::setup::ensure_private_dir(dir)
-        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    // A directory of its own: no capture target (`<name>-cookies.txt`, ...)
+    // can share it, so clearing leftovers never touches credentials.
+    let uploads = dir.join(".uploads");
+    for d in [dir, uploads.as_path()] {
+        crate::setup::ensure_private_dir(d)
+            .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    }
     // Leftovers of an interrupted upload; we hold the only slot.
-    for entry in std::fs::read_dir(dir).map_err(io)?.flatten() {
-        if entry.file_name().to_string_lossy().starts_with(".upload-") {
-            std::fs::remove_file(entry.path()).ok();
-        }
+    for entry in std::fs::read_dir(&uploads).map_err(io)?.flatten() {
+        std::fs::remove_file(entry.path()).ok();
     }
     while let Some(mut field) = multipart
         .next_field()
@@ -443,7 +446,7 @@ pub(super) async fn read_upload(
         opts.write(true).create_new(true);
         #[cfg(unix)]
         opts.mode(0o600);
-        let path = dir.join(format!(".upload-{}", std::process::id()));
+        let path = uploads.join("upload");
         let file = opts.open(&path).await.map_err(io)?;
         let upload = Upload { path, _slot: slot };
         let mut out = tokio::io::BufWriter::new(file);
