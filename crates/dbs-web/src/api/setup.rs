@@ -338,8 +338,12 @@ pub(super) type Rename<'a> = &'a dyn Fn(&FsPath, &FsPath) -> std::io::Result<()>
 /// Whether `path` is `dir/<name>` exactly: its parent is `dir` component for
 /// component (so any `..` spelling fails) and the name isn't dot-led (the
 /// managed `.staging` / `.uploads` directories).
-fn is_plain_child(dir: &FsPath, path: &FsPath) -> bool {
-    path.parent() == Some(dir)
+///
+/// Both sides are compared prefix-free (`display_path`): the configured base
+/// directory keeps Windows' `\\?\` prefix while destinations are stored without it.
+pub(super) fn is_plain_child(dir: &FsPath, path: &FsPath) -> bool {
+    let bare = |p: &FsPath| PathBuf::from(dbs_core::display_path(p));
+    path.parent().map(bare) == Some(bare(dir))
         && path
             .file_name()
             .is_some_and(|n| !n.to_string_lossy().starts_with('.'))

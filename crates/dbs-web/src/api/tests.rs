@@ -306,3 +306,17 @@ fn slot(path: &FsPath, ext: &str) -> std::path::PathBuf {
         .join(".staging")
         .join(format!("{}.{ext}", slot_key(path)))
 }
+
+#[test]
+fn a_verbatim_prefixed_captures_dir_matches_its_prefix_free_children() {
+    let captures = FsPath::new(r"\\?\C:\data/captures");
+    assert!(is_plain_child(
+        captures,
+        FsPath::new(r"C:\data/captures/cap")
+    ));
+    assert!(!is_plain_child(
+        captures,
+        FsPath::new(r"C:\data/captures/.staging")
+    ));
+    assert!(!is_plain_child(captures, FsPath::new(r"C:\data/other/cap")));
+}
