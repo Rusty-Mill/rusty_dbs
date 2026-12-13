@@ -1,0 +1,16 @@
+[package]
+name = "dbs-books"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "Book-matching domain logic for rusty_dbs: title normalisation and cross-store duplicate detection, ported from baileyrd/Library"
+
+# strsim is already in Cargo.lock; no I/O and no dbs-core dependency.
+[dependencies]
+strsim = "0.11"
+
+[lints]
+workspace = true

@@ -478,12 +478,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "dbs-books"
+version = "0.1.0"
+dependencies = [
+ "strsim",
+]
+
+[[package]]
 name = "dbs-cli"
 version = "0.1.0"
 dependencies = [
  "chrono",
  "clap",
  "ctrlc",
+ "dbs-books",
+ "dbs-connector-humble",
  "dbs-connector-raindrop",
  "dbs-core",
  "dbs-research",
@@ -517,6 +526,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "dbs-connector-ebook-csv"
+version = "0.1.0"
+dependencies = [
+ "csv",
+ "dbs-connector-support",
+ "dbs-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "dbs-connector-github"
 version = "0.1.0"
 dependencies = [
@@ -525,6 +545,19 @@ dependencies = [
  "dbs-core",
  "mockito",
  "reqwest",
+ "serde_json",
+]
+
+[[package]]
+name = "dbs-connector-humble"
+version = "0.1.0"
+dependencies = [
+ "dbs-connector-support",
+ "dbs-core",
+ "mockito",
+ "reqwest",
+ "scraper",
+ "serde",
  "serde_json",
 ]
 
@@ -540,6 +573,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "dbs-connector-manning"
+version = "0.1.0"
+dependencies = [
+ "dbs-connector-support",
+ "dbs-core",
+ "mockito",
+ "reqwest",
+ "scraper",
+ "serde_json",
+]
+
+[[package]]
 name = "dbs-connector-mastodon"
 version = "0.1.0"
 dependencies = [
@@ -548,6 +593,18 @@ dependencies = [
  "dbs-core",
  "mockito",
  "reqwest",
+ "serde_json",
+]
+
+[[package]]
+name = "dbs-connector-packt"
+version = "0.1.0"
+dependencies = [
+ "dbs-connector-support",
+ "dbs-core",
+ "mockito",
+ "reqwest",
+ "serde",
  "serde_json",
 ]
 
@@ -652,8 +709,11 @@ name = "dbs-connector-support"
 version = "0.1.0"
 dependencies = [
  "dbs-core",
+ "mockito",
  "reqwest",
+ "serde",
  "serde_json",
+ "strsim",
 ]
 
 [[package]]

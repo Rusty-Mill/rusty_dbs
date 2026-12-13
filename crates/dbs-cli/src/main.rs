@@ -44,6 +44,7 @@ use dbs_core::{
 mod research;
 
 mod backup;
+mod books;
 mod export;
 mod inspect;
 mod ops;
@@ -51,6 +52,7 @@ mod serve;
 mod sources;
 
 use backup::*;
+use books::*;
 use export::*;
 use inspect::*;
 use ops::*;
@@ -80,6 +82,32 @@ struct Cli {
 
     #[command(subcommand)]
     command: Command,
+}
+
+#[derive(Subcommand)]
+enum BooksCommand {
+    /// List books held in more than one source (same ISBN or a matching title).
+    Duplicates {
+        /// Emit JSON.
+        #[arg(long = "json")]
+        json_out: bool,
+    },
+    /// Check a Humble Bundle books bundle against the books you already hold,
+    /// before buying. Reads public pages only; needs no sign-in.
+    CheckBundle {
+        /// A bundle page, e.g. https://www.humblebundle.com/books/<slug>.
+        #[arg(required_unless_present = "active", conflicts_with = "active")]
+        url: Option<String>,
+        /// Check every bundle currently on sale in the Books listing instead.
+        #[arg(long)]
+        active: bool,
+        /// With --active: skip bundles whose name contains this (repeatable).
+        #[arg(long = "exclude", requires = "active")]
+        exclude: Vec<String>,
+        /// Include titles that look like fiction or comics (hidden by default).
+        #[arg(long)]
+        fiction: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -174,6 +202,11 @@ enum Command {
         /// Emit JSON.
         #[arg(long = "json")]
         json_out: bool,
+    },
+    /// Queries over backed-up books (Humble, Packt, Manning, CSV, ...).
+    Books {
+        #[command(subcommand)]
+        action: BooksCommand,
     },
     /// Aggregate item/source statistics.
     Stats {
@@ -504,6 +537,15 @@ fn main() {
             offset,
             json_out,
         ),
+        Command::Books { action } => match action {
+            BooksCommand::Duplicates { json_out } => cmd_books_duplicates(&cli.config, json_out),
+            BooksCommand::CheckBundle {
+                url,
+                active,
+                exclude,
+                fiction,
+            } => cmd_books_check_bundle(&cli.config, url, active, &exclude, fiction),
+        },
         Command::Stats { json_out } => cmd_stats(&cli.config, json_out),
         Command::Export {
             out,

@@ -1,0 +1,306 @@
+//! Manning connector: backs up the books you own on Manning, as `book`
+//! items. Ported from the Manning source of
+//! [baileyrd/Library](https://github.com/baileyrd/Library).
+//!
+//! Manning has no JSON API for entitlements, so this scrapes the account
+//! dashboard HTML (one `tr.license-row` per product in `#productTable`),
+//! authenticated by the browser session. Set `MANNING_COOKIES_FILE` to a
+//! Netscape `cookies.txt` — the in-app "Sign in here" capture
+//! (`browser_cookies`) writes exactly that file.
+//!
+//! Identity is the product slug from the row's `downloadForm-<slug>` form,
+//! falling back to `title:<normalized title>`. MEAP (early access) books are
+//! tagged `meap`. Authors, ISBN and formats are not on the dashboard.
+//!
+//! The selectors were reverse-engineered by Library, not confirmed against
+//! Manning's docs. A page with no `#productTable` at all is treated as a
+//! logged-out dashboard (an Auth error), so a changed layout or expired
+//! session fails loudly instead of looking like an empty library.
+//!
+//! Full enumeration, so a [`ReconcileMarker`] soft-deletes books that left
+//! the account; it is withheld when the table is present but empty.
+
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use dbs_connector_support::{EnrichConfig, Enricher};
+use dbs_core::{
+    AuthCapture, BackupItem, Capabilities, Connector, ConnectorError, FetchEvent, ItemKind,
+    ManagedHttpClient, ReconcileMarker, RunContext,
+};
+use scraper::{Html, Selector};
+use serde_json::{json, Value};
+
+const DEFAULT_BASE_URL: &str = "https://www.manning.com";
+const DASHBOARD_PATH: &str = "/dashboard/index?filter=book&max=999&order=lastUpdated&sort=desc";
+const COOKIE_HOST: &str = "www.manning.com";
+const SECRET_KEY: &str = "MANNING_COOKIES_FILE";
+const UA: &str = "library-inventory/0.1";
+
+pub struct ManningConnector {
+    base_url: String,
+    enrich: EnrichConfig,
+    secret_keys: Vec<String>,
+    item_kinds: Vec<ItemKind>,
+    auth_capture: AuthCapture,
+}
+
+impl Default for ManningConnector {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ManningConnector {
+    pub fn new() -> Self {
+        Self {
+            base_url: DEFAULT_BASE_URL.to_string(),
+            enrich: EnrichConfig::default(),
+            secret_keys: vec![SECRET_KEY.to_string()],
+            item_kinds: vec![ItemKind {
+                name: "book".to_string(),
+                display_name: "Book".to_string(),
+                description: "An owned book (or MEAP)".to_string(),
+            }],
+            auth_capture: AuthCapture {
+                kind: "browser_cookies".to_string(),
+                secret_key: SECRET_KEY.to_string(),
+                login_url: format!("{DEFAULT_BASE_URL}/dashboard"),
+                label: "Manning login".to_string(),
+                per_source: true,
+                ..Default::default()
+            },
+        }
+    }
+
+    /// Overrides the site base URL (tests point it at a mock server).
+    pub fn with_base_url(mut self, base: impl Into<String>) -> Self {
+        self.base_url = base.into();
+        self
+    }
+
+    fn dashboard(
+        &self,
+        http: &RefCell<ManagedHttpClient>,
+        cookie: &str,
+    ) -> Result<String, ConnectorError> {
+        let url = format!("{}{DASHBOARD_PATH}", self.base_url);
+        http.borrow_mut()
+            .request(reqwest::Method::GET, &url, |b| {
+                b.header("Cookie", cookie).header("User-Agent", UA)
+            })
+            .map_err(classify)?
+            .text()
+            .map_err(|e| ConnectorError::Transient(format!("unreadable response: {e}")))
+    }
+
+    fn collect_events(&self, ctx: &RunContext) -> Result<Vec<FetchEvent>, ConnectorError> {
+        let http = ctx.http.as_ref().ok_or_else(|| {
+            ConnectorError::Config("Manning connector requires managed HTTP".into())
+        })?;
+        let cookie = session_cookie(ctx)?;
+        let (mut books, complete) = parse_dashboard(&self.dashboard(http, &cookie)?)?;
+
+        let mut enricher = Enricher::new(&self.enrich, ctx);
+        if let Some(e) = enricher.as_mut() {
+            books.values_mut().for_each(|item| e.apply(item));
+        }
+        let live: HashSet<String> = books.keys().cloned().collect();
+        let mut out: Vec<FetchEvent> = books.into_values().map(FetchEvent::Item).collect();
+        if let Some(e) = &enricher {
+            let note = format!("{} books", live.len());
+            out.push(FetchEvent::Checkpoint(e.checkpoint(Value::Null, &note)));
+        }
+        if complete && !live.is_empty() {
+            out.push(FetchEvent::ReconcileMarker(ReconcileMarker::new(live)));
+        }
+        Ok(out)
+    }
+}
+
+fn session_cookie(ctx: &RunContext) -> Result<String, ConnectorError> {
+    let path = ctx.secrets.get(SECRET_KEY)?;
+    let text = std::fs::read_to_string(path).map_err(|e| {
+        ConnectorError::Auth(format!(
+            "cannot read {SECRET_KEY} ({path}): {e} — sign in to Manning again"
+        ))
+    })?;
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    let header = dbs_connector_support::cookie_header(&text, COOKIE_HOST, "/dashboard/index", now);
+    if header.is_empty() {
+        return Err(ConnectorError::Auth(format!(
+            "no live {COOKIE_HOST} cookies in {path} — sign in to Manning again"
+        )));
+    }
+    Ok(header)
+}
+
+fn logged_out() -> ConnectorError {
+    ConnectorError::Auth(
+        "Manning returned no product table — the session expired (or the dashboard layout \
+         changed); sign in again"
+            .to_string(),
+    )
+}
+
+fn classify(e: dbs_core::HttpError) -> ConnectorError {
+    match e {
+        dbs_core::HttpError::Exhausted(inner) => inner,
+        dbs_core::HttpError::Status { error, .. } => match error.status().map(|s| s.as_u16()) {
+            Some(401 | 403) => logged_out(),
+            Some(status) => ConnectorError::Transient(format!("Manning error {status}")),
+            None => ConnectorError::Transient(error.to_string()),
+        },
+        too_large @ dbs_core::HttpError::TooLarge { .. } => {
+            ConnectorError::Transient(too_large.to_string())
+        }
+    }
+}
+
+fn selector(css: &str) -> Selector {
+    // Constant selectors, covered by tests; failing here is a programming error.
+    Selector::parse(css).unwrap_or_else(|e| unreachable!("bad selector {css}: {e:?}"))
+}
+
+fn normalize_title(t: &str) -> String {
+    t.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+/// `external_id -> item` for every row of the dashboard's product table, and
+/// whether every row was read (an untitled row cannot be, so deletion
+/// detection must not trust the result). Rows sharing an identity fail.
+fn parse_dashboard(html: &str) -> Result<(BTreeMap<String, BackupItem>, bool), ConnectorError> {
+    let doc = Html::parse_document(html);
+    if doc.select(&selector("#productTable")).next().is_none() {
+        return Err(logged_out());
+    }
+    let (rows, title_sel, form_sel) = (
+        selector("#productTable > tbody > tr.license-row"),
+        selector(".product-title"),
+        selector("form.download-form"),
+    );
+    let mut books = BTreeMap::new();
+    let mut complete = true;
+    for row in doc.select(&rows) {
+        let title = row
+            .select(&title_sel)
+            .next()
+            .map(|el| el.text().collect::<String>().trim().to_string())
+            .unwrap_or_default();
+        if title.is_empty() {
+            complete = false;
+            continue;
+        }
+        let meap = matches!(row.value().attr("data-is-meap"), Some("true" | "1"));
+        let slug = row
+            .select(&form_sel)
+            .next()
+            .and_then(|f| f.value().attr("name"))
+            .and_then(|n| n.strip_prefix("downloadForm-"))
+            .filter(|s| !s.is_empty());
+        let id = slug.map_or_else(
+            || format!("title:{}", normalize_title(&title)),
+            str::to_string,
+        );
+        let raw = json!({"title": title, "source": "manning", "source_id": slug, "is_meap": meap,
+            "authors": [], "isbn": null, "cover_url": null});
+        let Ok(mut item) = BackupItem::new(id.clone(), "book", raw) else {
+            complete = false;
+            continue;
+        };
+        item.title = Some(title);
+        item.tags = std::iter::once("manning".to_string())
+            .chain(meap.then(|| "meap".to_string()))
+            .collect();
+        if books.insert(id.clone(), item).is_some() {
+            return Err(ConnectorError::Contract(format!(
+                "two Manning rows share identity {id:?}; refusing a partial view"
+            )));
+        }
+    }
+    Ok((books, complete))
+}
+
+impl Connector for ManningConnector {
+    fn type_name(&self) -> &str {
+        "manning"
+    }
+
+    fn display_name(&self) -> &str {
+        "Manning (books)"
+    }
+
+    fn description(&self) -> &str {
+        "The books and MEAPs you own on Manning, read from your account dashboard."
+    }
+
+    fn docs_url(&self) -> &str {
+        "https://github.com/baileyrd/Library"
+    }
+
+    fn setup_hint(&self) -> &str {
+        "Click 'Manning login' to sign in once; the session is saved as a cookies file \
+         (MANNING_COOKIES_FILE). Sign in again if a run reports the session expired."
+    }
+
+    fn secret_keys(&self) -> &[String] {
+        &self.secret_keys
+    }
+
+    fn wants_managed_http(&self) -> bool {
+        true
+    }
+
+    fn item_kinds(&self) -> &[ItemKind] {
+        &self.item_kinds
+    }
+
+    fn needs_playwright_browser(&self) -> bool {
+        true
+    }
+
+    fn auth_capture(&self) -> Option<&AuthCapture> {
+        Some(&self.auth_capture)
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            supports_incremental: false,
+            supports_full_enumeration: true,
+            supports_native_deletes: false,
+            produces_media: false,
+            items_mutable: true,
+            requires_auth: true,
+            supports_rate_limit_backoff: true,
+            paginated: false,
+            ..Capabilities::default()
+        }
+    }
+
+    fn config_schema(&self) -> Value {
+        json!({"type": "object", "properties": EnrichConfig::schema_properties()})
+    }
+
+    fn configure(&mut self, options: &HashMap<String, Value>) -> Result<(), ConnectorError> {
+        self.enrich.configure(options)
+    }
+
+    fn fetch<'a>(
+        &'a mut self,
+        ctx: &'a RunContext,
+    ) -> Box<dyn Iterator<Item = Result<FetchEvent, ConnectorError>> + 'a> {
+        match self.collect_events(ctx) {
+            Ok(events) => Box::new(events.into_iter().map(Ok)),
+            Err(e) => Box::new(std::iter::once(Err(e))),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

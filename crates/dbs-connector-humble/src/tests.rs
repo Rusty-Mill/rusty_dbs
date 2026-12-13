@@ -1,0 +1,316 @@
+use super::*;
+use dbs_core::Secrets;
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+fn no_sleep_client() -> ManagedHttpClient {
+    ManagedHttpClient::with_sleep(reqwest::blocking::Client::new(), |_| {})
+}
+
+fn jar_file(tag: &str, contents: &str) -> PathBuf {
+    let path = std::env::temp_dir().join(format!("dbs-humble-{}-{tag}.txt", std::process::id()));
+    std::fs::write(&path, contents).unwrap();
+    path
+}
+
+const GOOD_JAR: &str = "# Netscape HTTP Cookie File\n\
+    #HttpOnly_.humblebundle.com\tTRUE\t/\tTRUE\t0\t_simpleauth_sess\ttok-1\n\
+    .humblebundle.com\tTRUE\t/\tFALSE\t0\tcsrf\tc2\n";
+
+fn ctx(jar: Option<&PathBuf>) -> RunContext {
+    let mut store = HashMap::new();
+    if let Some(p) = jar {
+        store.insert(SECRET_KEY.to_string(), p.to_string_lossy().to_string());
+    }
+    RunContext {
+        source_id: 1,
+        source_name: "humble".to_string(),
+        cursor: None,
+        since: None,
+        secrets: Secrets::new(store, vec![SECRET_KEY.to_string()]),
+        run_id: 1,
+        mode: "full".to_string(),
+        full_refresh: true,
+        limit: None,
+        store_media: false,
+        max_media_bytes: 0,
+        download_dir: None,
+        items_failed: 0,
+        cancel: None,
+        http: Some(RefCell::new(no_sleep_client())),
+    }
+}
+
+fn order_json(bundle: &str, created: &str, books: &[(&str, &str, &[&str])]) -> String {
+    let subs: Vec<Value> = books
+        .iter()
+        .map(|(name, machine, formats)| {
+            let dl: Vec<Value> = formats.iter().map(|f| json!({"name": f})).collect();
+            json!({"human_name": name, "machine_name": machine,
+                   "downloads": [{"platform": "ebook", "download_struct": dl}]})
+        })
+        .collect();
+    json!({"product": {"human_name": bundle}, "created": created, "subproducts": subs}).to_string()
+}
+
+fn run(server: &mockito::ServerGuard, ctx: &RunContext) -> Vec<Result<FetchEvent, ConnectorError>> {
+    let mut c = HumbleConnector::new().with_base_url(server.url());
+    c.fetch(ctx).collect()
+}
+
+fn items(events: &[Result<FetchEvent, ConnectorError>]) -> Vec<&BackupItem> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            Ok(FetchEvent::Item(i)) => Some(i),
+            _ => None,
+        })
+        .collect()
+}
+
+fn has_marker(events: &[Result<FetchEvent, ConnectorError>]) -> bool {
+    events
+        .iter()
+        .any(|e| matches!(e, Ok(FetchEvent::ReconcileMarker(_))))
+}
+
+fn mock_list(server: &mut mockito::ServerGuard, keys: &[&str]) -> mockito::Mock {
+    let body: Vec<Value> = keys.iter().map(|k| json!({"gamekey": k})).collect();
+    server
+        .mock("GET", "/api/v1/user/order?ajax=true")
+        .match_header("cookie", "_simpleauth_sess=tok-1; csrf=c2")
+        .with_body(Value::Array(body).to_string())
+        .create()
+}
+
+fn mock_order(server: &mut mockito::ServerGuard, key: &str, body: &str) -> mockito::Mock {
+    server
+        .mock(
+            "GET",
+            format!("/api/v1/order/{key}?ajax=true&all_tpkds=true").as_str(),
+        )
+        .with_body(body)
+        .create()
+}
+
+#[test]
+fn merges_a_book_owned_through_two_orders_into_one_item() {
+    let mut server = mockito::Server::new();
+    let _l = mock_list(&mut server, &["k1", "k2"]);
+    let _a = mock_order(
+        &mut server,
+        "k1",
+        &order_json(
+            "Rust Bundle",
+            "2021-03-04T05:06:07.123456",
+            &[
+                (
+                    "Programming Rust",
+                    "programming_rust",
+                    &["epub", "PDF (HD)"],
+                ),
+                ("Only Rust", "only_rust", &["mobi"]),
+            ],
+        ),
+    );
+    let _b = mock_order(
+        &mut server,
+        "k2",
+        &order_json(
+            "Reissue",
+            "2020-01-02T00:00:00",
+            &[("Programming Rust", "programming_rust", &["pdf"])],
+        ),
+    );
+    let jar = jar_file("merge", GOOD_JAR);
+    let events = run(&server, &ctx(Some(&jar)));
+    let items = items(&events);
+    assert_eq!(items.len(), 2);
+    let pr = items
+        .iter()
+        .find(|i| i.external_id() == "programming_rust")
+        .unwrap();
+    assert_eq!(pr.raw["formats"], json!(["epub", "pdf"]));
+    assert_eq!(pr.raw["orders"].as_array().unwrap().len(), 2);
+    assert_eq!(pr.raw["acquired_at"], "2020-01-02T00:00:00");
+    assert_eq!(pr.item_kind, "book");
+    assert!(has_marker(&events));
+}
+
+#[test]
+fn skips_products_with_no_ebook_download() {
+    let mut server = mockito::Server::new();
+    let _l = mock_list(&mut server, &["k1"]);
+    let body = json!({"product": {"human_name": "B"}, "subproducts": [
+        {"human_name": "Game", "machine_name": "game",
+         "downloads": [{"platform": "windows", "download_struct": [{"name": "exe"}]}]}]})
+    .to_string();
+    let _o = mock_order(&mut server, "k1", &body);
+    let jar = jar_file("skip", GOOD_JAR);
+    let events = run(&server, &ctx(Some(&jar)));
+    assert!(items(&events).is_empty());
+    assert!(has_marker(&events));
+}
+
+#[test]
+fn a_failed_order_keeps_the_rest_but_withholds_the_marker() {
+    let mut server = mockito::Server::new();
+    let _l = mock_list(&mut server, &["ok", "bad"]);
+    let _a = mock_order(
+        &mut server,
+        "ok",
+        &order_json("B", "2020-01-01T00:00:00", &[("One", "one", &["epub"])]),
+    );
+    let _b = mock_order(&mut server, "bad", r#"{"success": false}"#);
+    let jar = jar_file("partial", GOOD_JAR);
+    let events = run(&server, &ctx(Some(&jar)));
+    assert_eq!(items(&events).len(), 1);
+    assert!(!has_marker(&events));
+}
+
+#[test]
+fn an_empty_order_list_withholds_the_marker() {
+    let mut server = mockito::Server::new();
+    let _l = mock_list(&mut server, &[]);
+    let jar = jar_file("empty", GOOD_JAR);
+    let events = run(&server, &ctx(Some(&jar)));
+    assert!(items(&events).is_empty());
+    assert!(!has_marker(&events));
+}
+
+#[test]
+fn a_non_list_response_or_401_is_an_auth_error() {
+    let mut server = mockito::Server::new();
+    let _l = server
+        .mock("GET", "/api/v1/user/order?ajax=true")
+        .with_body("{\"success\": false}")
+        .create();
+    let jar = jar_file("guest", GOOD_JAR);
+    let events = run(&server, &ctx(Some(&jar)));
+    assert!(matches!(events.as_slice(), [Err(ConnectorError::Auth(_))]));
+
+    let mut server = mockito::Server::new();
+    let _l = server
+        .mock("GET", "/api/v1/user/order?ajax=true")
+        .with_status(401)
+        .create();
+    let events = run(&server, &ctx(Some(&jar)));
+    assert!(matches!(events.as_slice(), [Err(ConnectorError::Auth(_))]));
+}
+
+#[test]
+fn missing_secret_missing_file_and_no_session_cookie_are_auth_errors() {
+    let server = mockito::Server::new();
+    let events = run(&server, &ctx(None));
+    assert!(matches!(events.as_slice(), [Err(ConnectorError::Auth(_))]));
+
+    let gone = std::env::temp_dir().join("dbs-humble-does-not-exist.txt");
+    let events = run(&server, &ctx(Some(&gone)));
+    assert!(matches!(events.as_slice(), [Err(ConnectorError::Auth(_))]));
+
+    let other = jar_file("other", ".example.com\tTRUE\t/\tFALSE\t0\tsid\tv\n");
+    let events = run(&server, &ctx(Some(&other)));
+    assert!(matches!(events.as_slice(), [Err(ConnectorError::Auth(_))]));
+}
+
+#[test]
+fn fetch_without_managed_http_is_a_config_error() {
+    let server = mockito::Server::new();
+    let jar = jar_file("nohttp", GOOD_JAR);
+    let mut c = ctx(Some(&jar));
+    c.http = None;
+    let events = run(&server, &c);
+    assert!(matches!(
+        events.as_slice(),
+        [Err(ConnectorError::Config(_))]
+    ));
+}
+
+#[test]
+fn declares_cookie_capture_for_its_own_secret() {
+    let c = HumbleConnector::new();
+    let cap = c.auth_capture().unwrap();
+    assert_eq!(cap.kind, "browser_cookies");
+    assert_eq!(cap.secret_key, SECRET_KEY);
+    assert_eq!(c.secret_keys(), [SECRET_KEY.to_string()]);
+}
+
+#[test]
+fn format_names_are_normalised() {
+    assert_eq!(normalize_format("PDF (HD)"), "pdf");
+    assert_eq!(normalize_format(" EPUB "), "epub");
+}
+
+#[test]
+fn enrich_fills_authors_and_remembers_lookups_in_a_checkpoint() {
+    let mut server = mockito::Server::new();
+    let _l = mock_list(&mut server, &["k1"]);
+    let _o = mock_order(
+        &mut server,
+        "k1",
+        &order_json(
+            "B",
+            "2020-01-01T00:00:00",
+            &[("Programming Rust", "programming_rust", &["epub"])],
+        ),
+    );
+    let _s = server
+        .mock("GET", mockito::Matcher::Regex("^/search.json".into()))
+        .with_body(
+            json!({"docs": [{"title": "Programming Rust", "author_name": ["Jim Blandy"]}]})
+                .to_string(),
+        )
+        .create();
+    let jar = jar_file("enrich", GOOD_JAR);
+    let mut c = HumbleConnector::new().with_base_url(server.url());
+    c.enrich.enabled = true;
+    c.enrich.search_base = server.url();
+    c.enrich.delay = std::time::Duration::ZERO;
+    let events: Vec<_> = c.fetch(&ctx(Some(&jar))).collect();
+    let items = items(&events);
+    assert_eq!(items[0].raw["authors"], json!(["Jim Blandy"]));
+    let cp = events
+        .iter()
+        .find_map(|e| match e {
+            Ok(FetchEvent::Checkpoint(cp)) => Some(cp),
+            _ => None,
+        })
+        .expect("a checkpoint carrying the lookup memory");
+    assert!(cp.cursor.value["book_enrich"]["programming_rust"].is_object());
+    assert!(has_marker(&events));
+}
+
+#[test]
+fn without_enrich_there_is_no_checkpoint_and_no_outside_request() {
+    let mut server = mockito::Server::new();
+    let _l = mock_list(&mut server, &["k1"]);
+    let _o = mock_order(
+        &mut server,
+        "k1",
+        &order_json("B", "2020-01-01T00:00:00", &[("One", "one", &["epub"])]),
+    );
+    let jar = jar_file("noenrich", GOOD_JAR);
+    let events = run(&server, &ctx(Some(&jar)));
+    assert!(!events
+        .iter()
+        .any(|e| matches!(e, Ok(FetchEvent::Checkpoint(_)))));
+}
+
+#[test]
+fn a_book_with_a_blank_identity_is_skipped_and_withholds_the_marker() {
+    let mut server = mockito::Server::new();
+    let _l = mock_list(&mut server, &["k1"]);
+    let _o = mock_order(
+        &mut server,
+        "k1",
+        &order_json(
+            "B",
+            "2020-01-01T00:00:00",
+            &[("Good", "good", &["epub"]), ("Blank", "  ", &["epub"])],
+        ),
+    );
+    let jar = jar_file("blank", GOOD_JAR);
+    let events = run(&server, &ctx(Some(&jar)));
+    assert_eq!(items(&events).len(), 1);
+    assert!(!has_marker(&events));
+}

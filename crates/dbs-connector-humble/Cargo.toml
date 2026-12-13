@@ -1,0 +1,23 @@
+[package]
+name = "dbs-connector-humble"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "Humble Bundle ebook-library connector for rusty_dbs, ported from baileyrd/Library"
+
+[dependencies]
+dbs-connector-support = { path = "../dbs-connector-support" }
+dbs-core = { path = "../dbs-core" }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+scraper = "0.27.0"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+mockito = "1"
+
+[lints]
+workspace = true

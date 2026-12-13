@@ -11,7 +11,13 @@ description = "Shared helpers for rusty_dbs connector implementations — not pa
 [dependencies]
 dbs-core = { path = "../dbs-core" }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Fuzzy title match for book enrichment; already in Cargo.lock (clap).
+strsim = "0.11"
+
+[dev-dependencies]
+mockito = "1"
 
 [lints]
 workspace = true

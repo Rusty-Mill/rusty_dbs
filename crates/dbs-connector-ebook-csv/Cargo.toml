@@ -1,0 +1,19 @@
+[package]
+name = "dbs-connector-ebook-csv"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "Ebook CSV connector for rusty_dbs: Kindle exports and hand-kept entries, ported from baileyrd/Library"
+
+[dependencies]
+dbs-connector-support = { path = "../dbs-connector-support" }
+dbs-core = { path = "../dbs-core" }
+csv = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[lints]
+workspace = true

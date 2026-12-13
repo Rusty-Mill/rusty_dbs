@@ -11,6 +11,33 @@ yet, so everything so far is under Unreleased.
 ## [Unreleased]
 
 ### Added
+- **`dbs books check-bundle`** (phase 5c of the Library port): checks a Humble Bundle books
+  bundle (`<url>`, or `--active` for everything on sale, with `--exclude TERM`) against the books
+  you hold, before buying. Public pages only, no sign-in; fiction/comic titles hidden unless
+  `--fiction`. Parsers live in `dbs_connector_humble::bundles`.
+- **`dbs books duplicates`** (phase 5b of the Library port): lists books you hold in more than
+  one source, by ISBN, then normalised title, then fuzzy title (a confirmed different ISBN vetoes
+  only the fuzzy tier). The matching lives in a new pure crate, `dbs-books`.
+- **Optional Open Library enrichment** for the Humble, Packt, Manning and ebook CSV connectors
+  (phase 5a of the Library port): `enrich = true` fills missing authors, ISBN and cover, never
+  overwriting what the store gave, only on a close fuzzy title match. Off by default (it sends
+  titles to openlibrary.org); capped per run (`enrich_limit`, default 100) and remembered in the
+  source's cursor, so there is no extra store and daily runs finish the backlog gradually.
+- **Ebook CSV connector** (`dbs-connector-ebook-csv`): backs up ebooks listed in a CSV
+  (`title,authors,isbn,formats`): a Kindle export, or hand-kept entries via a second source
+  (phase 4 of the Library port). Config: `path`, `store`. Extras build; not in default members.
+- **Manning connector** (`dbs-connector-manning`): reads the books and MEAPs you own from your
+  account dashboard (phase 3 of the Library port). Same "Sign in here" cookie capture
+  (`MANNING_COOKIES_FILE`). A dashboard with no product table is an Auth error, not an empty
+  library. Extras build; not in the default members.
+- **Packt connector** (`dbs-connector-packt`): live fetch of the ebooks you own (phase 2 of
+  the Library port). Same "Sign in here" cookie capture (`PACKT_COOKIES_FILE`); one `book`
+  item per entitlement with ISBN and cover. Extras build; not in the default members.
+- **Humble Bundle connector** (`dbs-connector-humble`): live fetch of the ebooks you own
+  (phase 1 of porting baileyrd/Library's fetching into dbs). Signs in through the
+  existing "Sign in here" capture (`HUMBLE_COOKIES_FILE`); one `book` item per ebook,
+  formats merged across orders. Shared `cookie_header` helper in `dbs-connector-support`.
+  Extras build; not in the default members.
 - **Library connector** (`dbs-connector-library`): backs up the ebook inventory
   database kept by [baileyrd/Library](https://github.com/baileyrd/Library) as
   `book` items, read-only. Set `db_path` under `[sources.NAME]` if it is not in
