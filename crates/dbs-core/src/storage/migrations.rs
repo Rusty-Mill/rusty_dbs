@@ -198,7 +198,7 @@ fn applied_versions(conn: &Connection) -> rusqlite::Result<std::collections::Has
 /// records.
 pub fn is_empty(conn: &Connection) -> Result<bool, DbsError> {
     conn.query_row(
-        "SELECT COUNT(*) FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'",
+        "SELECT COUNT(*) FROM sqlite_master WHERE substr(name, 1, 7) != 'sqlite_'",
         [],
         |r| r.get::<_, i64>(0),
     )

@@ -215,6 +215,19 @@ mod tests {
     }
 
     #[test]
+    fn table_named_like_the_sqlite_prefix_still_counts_as_existing_data() {
+        let dir = tmp("prefix");
+        let db = dir.join("a.sqlite3");
+        Connection::open(&db)
+            .unwrap()
+            .execute("CREATE TABLE sqliteData(x)", [])
+            .unwrap();
+        drop(open_connection(db.to_str().unwrap()).unwrap());
+        assert_eq!(baks(&dir).len(), 1);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn schema_read_failure_is_propagated_not_treated_as_empty() {
         let dir = tmp("corrupt");
         let db = dir.join("a.sqlite3");
