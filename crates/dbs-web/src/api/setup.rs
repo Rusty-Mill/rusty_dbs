@@ -393,6 +393,9 @@ pub(super) fn install_capture(
 static UPLOAD_SLOT: std::sync::LazyLock<std::sync::Arc<tokio::sync::Semaphore>> =
     std::sync::LazyLock::new(|| std::sync::Arc::new(tokio::sync::Semaphore::new(1)));
 
+/// The one filename uploads are streamed to.
+const UPLOAD_FILE: &str = "upload";
+
 /// An upload streamed to a private temp file. The slot and the file live as
 /// long as this value, so moving it into the worker keeps both bounded for the
 /// worker's whole lifetime, and dropping it (including when the request is
@@ -430,10 +433,10 @@ pub(super) async fn read_upload(
         crate::setup::ensure_private_dir(d)
             .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     }
-    // Leftovers of an interrupted upload; we hold the only slot.
-    for entry in std::fs::read_dir(&uploads).map_err(io)?.flatten() {
-        std::fs::remove_file(entry.path()).ok();
-    }
+    // Leftover of an interrupted upload: only our own fixed filename, never
+    // anything else (a source name may route capture targets in here).
+    // We hold the only slot.
+    std::fs::remove_file(uploads.join(UPLOAD_FILE)).ok();
     while let Some(mut field) = multipart
         .next_field()
         .await
@@ -446,7 +449,7 @@ pub(super) async fn read_upload(
         opts.write(true).create_new(true);
         #[cfg(unix)]
         opts.mode(0o600);
-        let path = uploads.join("upload");
+        let path = uploads.join(UPLOAD_FILE);
         let file = opts.open(&path).await.map_err(io)?;
         let upload = Upload { path, _slot: slot };
         let mut out = tokio::io::BufWriter::new(file);
