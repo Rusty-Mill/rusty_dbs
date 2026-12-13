@@ -1,7 +1,7 @@
 //! Integration tests for `dbs backup --all --only-due` (issue #65).
 //!
 //! Uses a real `SqliteStorage` (same crate `dbs-cli` already depends
-//! on) to seed genuine run history with real `Utc::now()`-based
+//! on) to seed genuine run history with real `Timestamp::now()`-based
 //! timestamps between CLI invocations — the only way to exercise the
 //! "some sources not due" case, since `is_due` compares against the
 //! real wall clock and no connector exists yet to produce that history

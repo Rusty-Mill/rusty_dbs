@@ -1,8 +1,7 @@
+use jiff::Timestamp;
+use serde_json::Value;
 use std::collections::HashMap;
 use std::path::Path;
-
-use chrono::{DateTime, Utc};
-use serde_json::Value;
 
 use super::*;
 use crate::cancel::CancelToken;
@@ -79,7 +78,7 @@ pub(super) struct FakeStorage {
     pub(super) runs: HashMap<i64, FakeRun>,
     pub(super) next_run_id: i64,
     pub(super) run_counts: HashMap<i64, u64>,
-    pub(super) cursors: HashMap<i64, (Option<Cursor>, Option<DateTime<Utc>>)>,
+    pub(super) cursors: HashMap<i64, (Option<Cursor>, Option<Timestamp>)>,
     pub(super) locks: std::collections::HashSet<i64>,
     pub(super) counts_by_source: HashMap<i64, (u64, u64, u64)>,
     pub(super) reap_calls: usize,
@@ -285,10 +284,7 @@ impl Storage for FakeStorage {
             .insert(source_id, (cursor.cloned(), parse_iso(watermark)));
         Ok(())
     }
-    fn load_cursor(
-        &self,
-        source_id: i64,
-    ) -> Result<(Option<Cursor>, Option<DateTime<Utc>>), DbsError> {
+    fn load_cursor(&self, source_id: i64) -> Result<(Option<Cursor>, Option<Timestamp>), DbsError> {
         if self.unparseable_cursor == Some(source_id) {
             return Err(DbsError::Storage("cursor is not valid JSON".to_string()));
         }
@@ -444,7 +440,7 @@ impl ConnectorRunner for ScriptedRunner {
         _source_name: &str,
         _mode: &str,
         _cursor: Option<&Cursor>,
-        _since: Option<DateTime<Utc>>,
+        _since: Option<Timestamp>,
         _limit: Option<u32>,
         _cancel: Option<&CancelToken>,
     ) -> Result<ConnectorRunOutcome, DbsError> {

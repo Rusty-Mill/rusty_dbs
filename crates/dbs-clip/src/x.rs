@@ -13,7 +13,7 @@
 //! oEmbed cuts a long post ("note tweet") with `…`; the note keeps what
 //! oEmbed gave.
 
-use chrono::NaiveDate;
+use jiff::civil::Date;
 use scraper::{ElementRef, Selector};
 use url::Url;
 
@@ -100,14 +100,14 @@ fn title(author: &str, text: &ElementRef<'_>) -> String {
 }
 
 /// The date link after the post: its text reads like `October 31, 2026`.
-fn posted_on(quote: ElementRef<'_>) -> Option<NaiveDate> {
+fn posted_on(quote: ElementRef<'_>) -> Option<Date> {
     let link = quote
         .children()
         .filter_map(ElementRef::wrap)
         .filter(|el| el.value().name() == "a")
         .last()?;
     let text = collapse_whitespace(&link.text().collect::<String>());
-    NaiveDate::parse_from_str(&text, "%B %d, %Y").ok()
+    Date::strptime("%B %d, %Y", &text).ok()
 }
 
 fn select_first<'a>(dom: &'a Dom, selector: &str) -> Option<ElementRef<'a>> {
@@ -132,10 +132,10 @@ mod tests {
     fn meta() -> SourceMeta {
         SourceMeta {
             source: Url::parse("https://share.google/abc").expect("url"),
-            clipped: NaiveDate::from_ymd_opt(2026, 12, 4).expect("date"),
+            clipped: Date::new(2026, 12, 4).expect("date"),
             fetch_path: FetchPath::XOembed,
             key: Some(ItemKey::raindrop(1911641090)),
-            saved: NaiveDate::from_ymd_opt(2026, 11, 1),
+            saved: Date::new(2026, 11, 1).ok(),
             title: Some("Bookmark".into()),
             tags: vec!["agents".into()],
             highlights: vec![],
@@ -192,7 +192,7 @@ mod tests {
     #[test]
     fn a_date_after_the_bookmark_is_dropped() {
         let mut early = meta();
-        early.saved = NaiveDate::from_ymd_opt(2026, 10, 1);
+        early.saved = Date::new(2026, 10, 1).ok();
         let clipped = render(&post(EMBED), &early).expect("clipped");
         assert!(clipped.frontmatter.contains("published:\n"));
     }

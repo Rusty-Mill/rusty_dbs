@@ -39,11 +39,10 @@
 //! dedupes by URL against Raindrop like any bookmark. Reddit-hosted
 //! targets (images, videos, galleries, crossposts) are the thread itself
 //! and are not fetched.
-
-use chrono::{DateTime, NaiveDate};
 use dbs_clip::reddit::{self, Comment, Focus, Post, Thread};
 use dbs_connector_reddit::{record_from_child, AcquireOutput, Request, Walk};
 use dbs_core::ConnectorError;
+use jiff::civil::Date;
 use serde_json::Value;
 use url::Url;
 
@@ -82,7 +81,7 @@ fn is_save_id(id: &str) -> bool {
 pub struct RedditSaved<A> {
     acquire: A,
     skip: Vec<String>,
-    clipped: NaiveDate,
+    clipped: Date,
 }
 
 impl<A> RedditSaved<A>
@@ -91,7 +90,7 @@ where
 {
     /// `skip` holds the saves the ledger has settled ([`known_saves`]),
     /// left out of the walk; `clipped` dates the rendered notes.
-    pub fn new(acquire: A, skip: Vec<String>, clipped: NaiveDate) -> Self {
+    pub fn new(acquire: A, skip: Vec<String>, clipped: Date) -> Self {
         Self {
             acquire,
             skip,
@@ -235,7 +234,7 @@ fn walk_warnings(walked: usize, ingested_before: bool, taken: usize) -> Vec<Stri
 
 /// The items one saved child yields: its thread, and for a link post
 /// the target page.
-fn items_from(child: &Value, clipped: NaiveDate) -> Result<Vec<Item>, Rejected> {
+fn items_from(child: &Value, clipped: Date) -> Result<Vec<Item>, Rejected> {
     let name = child
         .pointer("/data/name")
         .and_then(Value::as_str)
@@ -463,12 +462,11 @@ fn url_field(record: &Value, key: &str) -> Option<Url> {
         .filter(|u| matches!(u.scheme(), "http" | "https"))
 }
 
-fn date(record: &Value) -> Option<NaiveDate> {
+fn date(record: &Value) -> Option<Date> {
     record
         .get("created_utc")
         .and_then(Value::as_str)
-        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-        .map(|d| d.date_naive())
+        .and_then(dbs_clip::rfc3339_date)
 }
 
 #[cfg(test)]

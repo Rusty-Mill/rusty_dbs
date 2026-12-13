@@ -205,7 +205,7 @@ impl GitHubConnector {
                 .to_string();
             let ts = parse_iso(Some(&starred_at));
             if let (Some(h), Some(t)) = (state.high, ts) {
-                if t < h - chrono::Duration::seconds(OVERLAP_SECONDS) {
+                if t < dbs_core::minus_secs(h, OVERLAP_SECONDS) {
                     stop = true;
                     break;
                 }
@@ -321,7 +321,7 @@ impl GitHubConnector {
 /// Paging state for the stars phase.
 struct StarsState {
     /// Incremental early-stop watermark; `None` on a full run.
-    high: Option<chrono::DateTime<chrono::Utc>>,
+    high: Option<jiff::Timestamp>,
     max_seen: Option<String>,
     page: u32,
 }

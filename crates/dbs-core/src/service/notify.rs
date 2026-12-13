@@ -94,9 +94,8 @@ impl<'a> BackupService<'a> {
 
 #[cfg(test)]
 mod tests {
+    use jiff::Timestamp;
     use std::collections::HashMap;
-
-    use chrono::Utc;
 
     use crate::config::{Config, NotifyOn};
 
@@ -110,7 +109,7 @@ mod tests {
     use crate::storage::BatchResult;
 
     fn test_run_result(source: &str, status: RunStatus) -> RunResult {
-        let now = Utc::now();
+        let now = Timestamp::now();
         RunResult {
             source: source.to_string(),
             status,

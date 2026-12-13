@@ -1,5 +1,5 @@
 //! Read-only views over storage: status, history, browsing, metrics, and source/connector listings.
-use chrono::Utc;
+use jiff::Timestamp;
 use serde_json::Value;
 
 use super::schedule::{is_due, next_due_at};
@@ -23,7 +23,7 @@ impl<'a> BackupService<'a> {
                 v
             }
         };
-        let now = Utc::now();
+        let now = Timestamp::now();
         let mut out = Vec::with_capacity(names.len());
         for n in &names {
             let sc = self.config.sources.get(n);

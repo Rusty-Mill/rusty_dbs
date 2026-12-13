@@ -11,11 +11,10 @@
 //! given ids, with highlights), so this adapter talks to the same API
 //! through the same [`ManagedHttpClient`] (retry, `Retry-After`, rate
 //! limit) and validates each bookmark at the boundary.
-
-use chrono::{DateTime, NaiveDate};
 use dbs_clip::Clipped;
 pub use dbs_clip::{ItemKey, SourceKind};
 use dbs_core::{HttpError, ManagedHttpClient};
+use jiff::civil::Date;
 use serde_json::Value;
 use url::Url;
 
@@ -30,7 +29,7 @@ const ALL_COLLECTIONS: i64 = 0;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Item {
     pub key: ItemKey,
-    pub saved: Option<NaiveDate>,
+    pub saved: Option<Date>,
     pub tags: Vec<String>,
     /// Highlights made on the saved page, verbatim.
     pub highlights: Vec<String>,
@@ -283,8 +282,7 @@ pub fn parse_bookmark(raw: &Value) -> Result<Item, Rejected> {
         saved: raw
             .get("created")
             .and_then(Value::as_str)
-            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-            .map(|d| d.date_naive()),
+            .and_then(dbs_clip::rfc3339_date),
         tags: strings(raw.get("tags")),
         highlights: highlights(raw.get("highlights")),
         body: Body::Link(Link {
@@ -349,7 +347,7 @@ mod tests {
         .expect("valid");
         assert_eq!(b.key, ItemKey::raindrop(1914904474));
         assert_eq!(b.tags, ["rust", "llm"]);
-        assert_eq!(b.saved, NaiveDate::from_ymd_opt(2026, 11, 2));
+        assert_eq!(b.saved, Date::new(2026, 11, 2).ok());
         let link = b.link().expect("a link item");
         assert_eq!(link.url.as_str(), "https://example.com/a");
         assert_eq!(link.title, "A title");

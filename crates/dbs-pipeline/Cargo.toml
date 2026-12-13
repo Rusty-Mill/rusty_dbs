@@ -15,7 +15,7 @@ path = "src/main.rs"
 # All already in Cargo.lock (dbs-core, dbs-cli, dbs-connector-raindrop and
 # dbs-connector-podcast use the same versions): no new third-party code.
 [dependencies]
-chrono = { version = "0.4", features = ["serde"] }
+jiff = { version = "1", default-features = false, features = ["std", "serde"] }
 ctrlc = "3"
 dbs-clip = { path = "../dbs-clip" }
 dbs-connector-reddit = { path = "../dbs-connector-reddit" }

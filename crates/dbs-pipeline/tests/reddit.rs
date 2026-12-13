@@ -14,7 +14,6 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use chrono::NaiveDate;
 use dbs_connector_reddit::{AcquireOutput, Request, Walk};
 use dbs_core::{CancelToken, ConnectorError, ManagedHttpClient};
 use dbs_pipeline::fetch::NoCopies;
@@ -22,6 +21,7 @@ use dbs_pipeline::ledger::Ledger;
 use dbs_pipeline::reddit::{self, parse_thread, RedditSaved};
 use dbs_pipeline::runner::{run, Batch};
 use dbs_pipeline::source::{Body, Item, Source};
+use jiff::civil::Date;
 use mockito::Server;
 use serde_json::Value;
 use url::Url;
@@ -30,8 +30,8 @@ const ARTICLE: &str = "<html><head><title>Ownership, deeply</title></head><body>
 <p>Ownership is the rule that every value has exactly one owner, and the value is dropped when the owner goes away.</p>\
 <p>Borrowing lends access without moving the value, and the borrow checker proves no borrow outlives its owner.</p></article></body></html>";
 
-fn clipped() -> NaiveDate {
-    NaiveDate::from_ymd_opt(2026, 12, 2).expect("date")
+fn clipped() -> Date {
+    Date::new(2026, 12, 2).expect("date")
 }
 
 fn fixture_path(name: &str) -> PathBuf {
@@ -660,7 +660,7 @@ fn a_bookmark_of_a_link_target_annotates_the_reddit_note() {
 
     let bookmark = |id: u64| Item {
         key: dbs_pipeline::source::ItemKey::raindrop(id),
-        saved: NaiveDate::from_ymd_opt(2026, 12, 1),
+        saved: Date::new(2026, 12, 1).ok(),
         tags: vec!["ownership-notes".to_string()],
         highlights: vec!["every value has exactly one owner".to_string()],
         body: Body::Link(dbs_pipeline::source::Link {

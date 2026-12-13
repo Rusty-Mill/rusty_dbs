@@ -9,14 +9,13 @@
 //! A crash can leave at most one torn last line; loading skips it (and
 //! reports it), and the next append starts on a fresh line.
 
+use dbs_clip::{FetchPath, ItemKey, SourceKind};
+use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::Path;
-
-use chrono::{DateTime, Utc};
-use dbs_clip::{FetchPath, ItemKey, SourceKind};
-use serde::{Deserialize, Serialize};
 use url::Url;
 
 /// How an item settled.
@@ -57,7 +56,7 @@ pub struct Entry {
     pub fetch_path: Option<FetchPath>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content_hash: Option<String>,
-    pub at: DateTime<Utc>,
+    pub at: Timestamp,
     /// Why it failed or was skipped (the whole fetch chain on failure).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
@@ -97,7 +96,7 @@ pub struct Ledger {
     /// Body hash to the done key that has it.
     hash_owner: HashMap<String, ItemKey>,
     /// When each key whose latest entry is done was recorded done.
-    done_at: HashMap<ItemKey, DateTime<Utc>>,
+    done_at: HashMap<ItemKey, Timestamp>,
     /// Keys whose latest entry is a duplicate, to the key they duplicate.
     duplicate_of: HashMap<ItemKey, ItemKey>,
 }
@@ -215,8 +214,8 @@ impl Ledger {
 
     /// Every key of `source` whose latest entry is done, with when it was
     /// recorded done: what retention ages (#1666).
-    pub fn done_of(&self, source: SourceKind) -> Vec<(ItemKey, DateTime<Utc>)> {
-        let mut done: Vec<(ItemKey, DateTime<Utc>)> = self
+    pub fn done_of(&self, source: SourceKind) -> Vec<(ItemKey, Timestamp)> {
+        let mut done: Vec<(ItemKey, Timestamp)> = self
             .done_at
             .iter()
             .filter(|(key, _)| key.source() == source)
@@ -556,9 +555,7 @@ mod tests {
             resolved_url: None,
             fetch_path: Some(FetchPath::RaindropCache),
             content_hash: Some("ab".into()),
-            at: DateTime::parse_from_rfc3339("2026-11-24T08:00:00Z")
-                .expect("time")
-                .to_utc(),
+            at: "2026-11-24T08:00:00Z".parse().expect("time"),
             reason: None,
             duplicate_of: None,
             incomplete: false,
@@ -648,11 +645,8 @@ mod tests {
             ledger.done_url_owner(&other, &url("https://e.com/a")),
             Some(key.clone())
         );
-        let at = DateTime::parse_from_rfc3339("2026-09-01T08:00:00Z").expect("time");
-        assert_eq!(
-            ledger.done_of(SourceKind::Reddit),
-            [(key.clone(), at.to_utc())]
-        );
+        let at = "2026-09-01T08:00:00Z".parse::<Timestamp>().expect("time");
+        assert_eq!(ledger.done_of(SourceKind::Reddit), [(key.clone(), at)]);
         assert!(ledger.done_of(SourceKind::Raindrop).is_empty());
 
         let expired = r#"{"key":"reddit/t3_a-top","status":"expired","at":"2026-12-01T08:00:00Z","reason":"expired"}"#;

@@ -56,7 +56,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use chrono::NaiveDate;
 use dbs_clip::youtube::VideoId;
 use dbs_connector_reddit::{acquire, Progress, Request, Walk};
 use dbs_connector_youtube::{YouTubeConfig, YouTubeConnector};
@@ -71,6 +70,7 @@ use dbs_pipeline::retention;
 use dbs_pipeline::runner::{run, Batch, Summary};
 use dbs_pipeline::source::{api_http_client, ItemKey, Listing, RaindropApi, Source, SourceKind};
 use dbs_pipeline::youtube::{Allowlist, Cookies, Subscriptions, VideoLinks, YouTubeSource, YtDlp};
+use jiff::civil::Date;
 use url::Url;
 
 const RAINDROP_BASE: &str = "https://api.raindrop.io/";
@@ -309,7 +309,7 @@ fn execute_expiry(args: &Args, cited: Option<&std::path::Path>) -> Result<(), St
         }
         None => std::collections::HashSet::new(),
     };
-    let now = chrono::Utc::now();
+    let now = jiff::Timestamp::now();
     if args.dry_run {
         let (ledger, _) = Ledger::read_only(&args.ledger).map_err(|e| format!("ledger: {e}"))?;
         print_verdicts(&retention::plan(&ledger, &cited, now));
@@ -357,7 +357,7 @@ fn execute_youtube(args: &Args) -> Result<(), String> {
 fn youtube_source<'a>(
     args: &Args,
     ledger: &'a Ledger,
-    clipped: NaiveDate,
+    clipped: Date,
 ) -> Result<YouTubeSource<'a>, String> {
     let cookies = args.cookies.as_ref().ok_or("youtube needs its cookies")?;
     let (cookie_file, browser) = match cookies {
@@ -443,8 +443,10 @@ fn print_summary(summary: &Summary, rejected: usize) {
     );
 }
 
-fn today() -> NaiveDate {
-    chrono::Utc::now().date_naive()
+fn today() -> Date {
+    jiff::Timestamp::now()
+        .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+        .date()
 }
 
 fn dry_run(args: &Args, listing: &Listing) -> Result<(), String> {

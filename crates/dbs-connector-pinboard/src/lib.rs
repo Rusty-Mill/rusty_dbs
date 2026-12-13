@@ -127,7 +127,7 @@ fn posts_all_params(full: bool, last_update: Option<&str>) -> Vec<(&'static str,
     };
     vec![(
         "fromdt",
-        iso_z(since - chrono::Duration::seconds(OVERLAP_SECONDS)),
+        iso_z(dbs_core::minus_secs(since, OVERLAP_SECONDS)),
     )]
 }
 

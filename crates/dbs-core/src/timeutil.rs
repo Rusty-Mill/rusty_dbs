@@ -3,63 +3,117 @@
 //! Mirrors `src/dbs/core/timeutil.py` in baileyrd/Daily-Backup-System
 //! (pinned `@6cc6491`). All timestamps in the database are TEXT ISO-8601
 //! in UTC with a trailing `Z`, so lexicographic string comparison of
-//! timestamps is also chronological. `chrono::DateTime<Utc>` is already
+//! timestamps is also chronological. `jiff::Timestamp` is already
 //! always UTC and always timezone-aware in the type system, so this module
 //! is smaller than the reference — it doesn't need the reference's
 //! naive-vs-aware branch on the *output* side, only on parsing untrusted
 //! input text.
 
-use chrono::{DateTime, NaiveDateTime, SecondsFormat, Utc};
+use jiff::{
+    civil::{Date, DateTime},
+    tz::TimeZone,
+    SignedDuration, Timestamp,
+};
 
-/// Formats `dt` as canonical ISO-8601 UTC with a `Z` suffix (fractional
-/// seconds included only when non-zero, matching Python's
-/// `datetime.isoformat()`).
-pub fn iso_z(dt: DateTime<Utc>) -> String {
-    dt.to_rfc3339_opts(SecondsFormat::AutoSi, true)
+/// Formats `ts` as canonical ISO-8601 UTC with a `Z` suffix (fractional
+/// seconds only when non-zero, as 3, 6 or 9 digits; matching Python's
+/// `datetime.isoformat()` for the whole-second case).
+pub fn iso_z(ts: Timestamp) -> String {
+    let base = ts.strftime("%Y-%m-%dT%H:%M:%S");
+    let ns = ts.subsec_nanosecond();
+    match ns {
+        0 => format!("{base}Z"),
+        n if n % 1_000_000 == 0 => format!("{base}.{:03}Z", n / 1_000_000),
+        n if n % 1_000 == 0 => format!("{base}.{:06}Z", n / 1_000),
+        n => format!("{base}.{n:09}Z"),
+    }
+}
+
+/// `ts` minus `secs` seconds, saturating at the representable range
+/// instead of panicking (used for incremental-overlap windows).
+pub fn minus_secs(ts: Timestamp, secs: i64) -> Timestamp {
+    ts.saturating_sub(SignedDuration::from_secs(secs))
+        .unwrap_or(ts)
+}
+
+/// Midnight UTC at the start of a `YYYY-MM-DD` date.
+pub fn parse_ymd(text: &str) -> Result<Timestamp, jiff::Error> {
+    let at = Date::strptime("%Y-%m-%d", text)?.at(0, 0, 0, 0);
+    Ok(at.to_zoned_datetime(TimeZone::UTC)?.timestamp())
+}
+
+/// Milliseconds from `from` to `to`, floored at zero (and saturating at
+/// `i64::MAX`).
+pub fn elapsed_ms(from: Timestamp, to: Timestamp) -> i64 {
+    i64::try_from(to.duration_since(from).as_millis().max(0)).unwrap_or(i64::MAX)
 }
 
 /// Parses an ISO-8601 timestamp (`Z`, an explicit offset, or no offset at
-/// all) into an aware UTC datetime. A `None` value, an empty/
+/// all) into an aware UTC timestamp. A `None` value, an empty/
 /// whitespace-only string, or unparseable text all return `None`. A
 /// naive (no-offset) string is treated as already being UTC, matching the
 /// reference's behavior for a timezone-less input.
-pub fn parse_iso(value: Option<&str>) -> Option<DateTime<Utc>> {
+pub fn parse_iso(value: Option<&str>) -> Option<Timestamp> {
     let text = value?.trim();
     if text.is_empty() {
         return None;
     }
-    if let Ok(dt) = DateTime::parse_from_rfc3339(text) {
-        return Some(dt.with_timezone(&Utc));
+    if let Ok(ts) = text.parse::<Timestamp>() {
+        return Some(ts);
     }
     // No offset/Z present in the input — treat as naive UTC.
-    for fmt in ["%Y-%m-%dT%H:%M:%S%.f", "%Y-%m-%dT%H:%M:%S"] {
-        if let Ok(naive) = NaiveDateTime::parse_from_str(text, fmt) {
-            return Some(naive.and_utc());
-        }
-    }
-    None
+    let naive: DateTime = text.parse().ok()?;
+    naive
+        .to_zoned_datetime(TimeZone::UTC)
+        .ok()
+        .map(|z| z.timestamp())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::{TimeZone, Timelike};
+    use jiff::civil::date;
+    fn ts(y: i16, mo: i8, d: i8, h: i8, mi: i8, s: i8) -> Timestamp {
+        date(y, mo, d)
+            .at(h, mi, s, 0)
+            .to_zoned_datetime(TimeZone::UTC)
+            .unwrap()
+            .timestamp()
+    }
 
     #[test]
     fn iso_z_formats_with_z_suffix_no_fractional_when_zero() {
-        let dt = Utc.with_ymd_and_hms(2024, 1, 1, 0, 0, 0).unwrap();
+        let dt = ts(2024, 1, 1, 0, 0, 0);
         assert_eq!(iso_z(dt), "2024-01-01T00:00:00Z");
     }
 
     #[test]
-    fn iso_z_includes_fractional_seconds_when_present() {
-        let dt = Utc
-            .with_ymd_and_hms(2024, 1, 1, 0, 0, 0)
-            .unwrap()
-            .with_nanosecond(500_000_000)
-            .unwrap();
-        assert!(iso_z(dt).ends_with("Z"));
-        assert!(iso_z(dt).contains('.'));
+    fn iso_z_fraction_width_matches_chrono_auto_si() {
+        let at = |ns: i32| Timestamp::new(1_704_067_200, ns).unwrap();
+        assert_eq!(iso_z(at(500_000_000)), "2024-01-01T00:00:00.500Z");
+        assert_eq!(iso_z(at(1_000)), "2024-01-01T00:00:00.000001Z");
+        assert_eq!(iso_z(at(1)), "2024-01-01T00:00:00.000000001Z");
+    }
+
+    #[test]
+    fn parse_iso_accepts_naive_fractional_input() {
+        let parsed = parse_iso(Some("2024-01-01T00:00:00.5")).unwrap();
+        assert_eq!(parsed, Timestamp::new(1_704_067_200, 500_000_000).unwrap());
+    }
+
+    #[test]
+    fn parse_ymd_is_midnight_utc() {
+        assert_eq!(parse_ymd("2024-01-01").unwrap(), ts(2024, 1, 1, 0, 0, 0));
+        assert!(parse_ymd("2024-13-01").is_err());
+    }
+
+    #[test]
+    fn minus_secs_saturates_instead_of_panicking() {
+        assert_eq!(
+            minus_secs(ts(2024, 1, 1, 0, 0, 5), 5),
+            ts(2024, 1, 1, 0, 0, 0)
+        );
+        assert_eq!(minus_secs(Timestamp::MIN, i64::MAX), Timestamp::MIN);
     }
 
     #[test]
@@ -72,19 +126,19 @@ mod tests {
     #[test]
     fn parse_iso_handles_z_suffix() {
         let parsed = parse_iso(Some("2024-01-01T00:00:00Z")).unwrap();
-        assert_eq!(parsed, Utc.with_ymd_and_hms(2024, 1, 1, 0, 0, 0).unwrap());
+        assert_eq!(parsed, ts(2024, 1, 1, 0, 0, 0));
     }
 
     #[test]
     fn parse_iso_converts_explicit_offset_to_utc() {
         let parsed = parse_iso(Some("2024-01-01T05:00:00+05:00")).unwrap();
-        assert_eq!(parsed, Utc.with_ymd_and_hms(2024, 1, 1, 0, 0, 0).unwrap());
+        assert_eq!(parsed, ts(2024, 1, 1, 0, 0, 0));
     }
 
     #[test]
     fn parse_iso_treats_naive_input_as_utc() {
         let parsed = parse_iso(Some("2024-01-01T00:00:00")).unwrap();
-        assert_eq!(parsed, Utc.with_ymd_and_hms(2024, 1, 1, 0, 0, 0).unwrap());
+        assert_eq!(parsed, ts(2024, 1, 1, 0, 0, 0));
     }
 
     #[test]
@@ -94,7 +148,7 @@ mod tests {
 
     #[test]
     fn round_trips_through_iso_z_and_parse_iso() {
-        let dt = Utc.with_ymd_and_hms(2026, 8, 12, 16, 30, 45).unwrap();
+        let dt = ts(2026, 8, 12, 16, 30, 45);
         let text = iso_z(dt);
         assert_eq!(parse_iso(Some(&text)).unwrap(), dt);
     }

@@ -14,7 +14,6 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use chrono::NaiveDate;
 use dbs_connector_youtube::{YouTubeConfig, YouTubeConnector};
 use dbs_core::{CancelToken, ManagedHttpClient};
 use dbs_pipeline::fetch::NoCopies;
@@ -22,6 +21,7 @@ use dbs_pipeline::ledger::Ledger;
 use dbs_pipeline::runner::{run, Batch, Summary};
 use dbs_pipeline::source::{Body, Item, ItemKey, Link, Listing, Source, SourceError};
 use dbs_pipeline::youtube::{Allowlist, Cookies, Subscriptions, VideoLinks, YouTubeSource, YtDlp};
+use jiff::civil::Date;
 use mockito::{Matcher, Server, ServerGuard};
 use url::Url;
 
@@ -119,8 +119,8 @@ impl Drop for Dir {
     }
 }
 
-fn clipped() -> NaiveDate {
-    NaiveDate::from_ymd_opt(2026, 12, 2).expect("date")
+fn clipped() -> Date {
+    Date::new(2026, 12, 2).expect("date")
 }
 
 fn source<'a>(dir: &Dir, ledger: &'a Ledger) -> YouTubeSource<'a> {
@@ -419,7 +419,7 @@ impl Source for Bookmarks {
 fn bookmark(id: u64, link: &str) -> Item {
     Item {
         key: ItemKey::raindrop(id),
-        saved: NaiveDate::from_ymd_opt(2026, 12, 1),
+        saved: Date::new(2026, 12, 1).ok(),
         tags: vec!["talks".to_string()],
         highlights: vec!["Cron is back".to_string()],
         body: Body::Link(Link {

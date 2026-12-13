@@ -23,12 +23,12 @@
 mod feed;
 mod ytdlp;
 
-use chrono::NaiveDate;
 use dbs_clip::youtube::{
     parse_json3, render, with_bookmark, Bookmark, Captions, Transcript, Video, VideoId,
 };
 use dbs_connector_youtube::{YouTubeConnector, LIKED, WATCH_LATER};
 use dbs_core::ManagedHttpClient;
+use jiff::civil::Date;
 use serde_json::Value;
 use url::Url;
 
@@ -65,7 +65,7 @@ pub struct YouTubeSource<'a> {
     videos: YtDlp,
     subscriptions: Option<Subscriptions>,
     ledger: &'a Ledger,
-    clipped: NaiveDate,
+    clipped: Date,
 }
 
 /// What a video needs.
@@ -121,7 +121,7 @@ impl<'a> YouTubeSource<'a> {
         cookie_file: Option<String>,
         videos: YtDlp,
         ledger: &'a Ledger,
-        clipped: NaiveDate,
+        clipped: Date,
     ) -> Self {
         YouTubeSource {
             lists,
@@ -292,7 +292,7 @@ fn video_body(
     videos: &YtDlp,
     id: &VideoId,
     lists: Vec<String>,
-    clipped: NaiveDate,
+    clipped: Date,
 ) -> Result<Body, String> {
     let info = videos.info(id)?;
     let video = video_from_info(&info, lists)
@@ -343,7 +343,7 @@ pub struct VideoLinks<'a, S: Source + ?Sized> {
     inner: &'a mut S,
     videos: YtDlp,
     ledger: &'a Ledger,
-    clipped: NaiveDate,
+    clipped: Date,
     resolve: Option<Resolver<'a>>,
 }
 
@@ -357,7 +357,7 @@ const SHORTENERS: &[&str] = &["share.google", "goo.gl", "g.co", "t.co", "bit.ly"
 
 impl<'a, S: Source + ?Sized> VideoLinks<'a, S> {
     /// `clipped` is the run's date.
-    pub fn new(inner: &'a mut S, videos: YtDlp, ledger: &'a Ledger, clipped: NaiveDate) -> Self {
+    pub fn new(inner: &'a mut S, videos: YtDlp, ledger: &'a Ledger, clipped: Date) -> Self {
         VideoLinks {
             inner,
             videos,
@@ -473,7 +473,7 @@ impl Source for YouTubeSource<'_> {
 }
 
 /// A metadata-only note from the feed entry alone: no yt-dlp call.
-fn metadata_item(candidate: Candidate, clipped: NaiveDate) -> Result<Item, Rejected> {
+fn metadata_item(candidate: Candidate, clipped: Date) -> Result<Item, Rejected> {
     let feed = candidate
         .feed
         .ok_or_else(|| rejected(Some(&candidate.id), "no feed entry".to_string()))?;

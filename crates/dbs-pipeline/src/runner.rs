@@ -7,15 +7,14 @@
 //! cancelled run stops taking items; items in flight finish and record,
 //! so the ledger stays consistent.
 
+use dbs_clip::{annotate, clip, x, ClipError, Clipped, FetchPath, SourceMeta};
+use dbs_core::{CancelToken, ManagedHttpClient};
+use jiff::{civil::Date, Timestamp};
 use std::collections::VecDeque;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-
-use chrono::{NaiveDate, Utc};
-use dbs_clip::{annotate, clip, x, ClipError, Clipped, FetchPath, SourceMeta};
-use dbs_core::{CancelToken, ManagedHttpClient};
 use url::Url;
 
 use crate::fetch::{x_status, Content, CopyStore, Fetched, Fetcher};
@@ -29,7 +28,7 @@ pub struct Batch {
     /// The raw root: notes are written as `<out_dir>/<source>/<id>.md`.
     pub out_dir: PathBuf,
     /// The `clipped:` date for every note in the batch.
-    pub clipped: NaiveDate,
+    pub clipped: Date,
     /// Items fetched at once (at least one).
     pub concurrency: usize,
     /// Where Wayback lives: `https://archive.org/` outside tests.
@@ -252,7 +251,7 @@ fn prepare(
     path: FetchPath,
     resolved: Option<&Url>,
     content: Content,
-    clipped: NaiveDate,
+    clipped: Date,
 ) -> Result<Page, String> {
     let meta = source_meta(item, link, resolved, path, clipped);
     let clipped = match content {
@@ -342,7 +341,7 @@ fn source_meta(
     link: &Link,
     resolved: Option<&Url>,
     path: FetchPath,
-    clipped: NaiveDate,
+    clipped: Date,
 ) -> SourceMeta {
     let post = (path == FetchPath::XOembed)
         .then(|| x_status(&link.url, resolved))
@@ -419,7 +418,7 @@ fn entry(item: &Item, status: Status) -> Entry {
         resolved_url: None,
         fetch_path: None,
         content_hash: None,
-        at: Utc::now(),
+        at: Timestamp::now(),
         reason: None,
         duplicate_of: None,
         incomplete: false,

@@ -208,7 +208,7 @@ fn split_statements(sql: &str) -> Vec<&str> {
 pub fn migrate(conn: &mut Connection) -> Result<Vec<i64>, DbsError> {
     let mut newly = Vec::new();
     for &(version, sql) in MIGRATIONS {
-        let now = crate::timeutil::iso_z(chrono::Utc::now());
+        let now = crate::timeutil::iso_z(jiff::Timestamp::now());
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| {

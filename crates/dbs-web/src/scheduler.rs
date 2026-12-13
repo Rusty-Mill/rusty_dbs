@@ -60,7 +60,7 @@ async fn tick(config: &Arc<Config>, job_manager: &Arc<JobManager>) {
         let (registry, _report) = build_registry(&due_config);
         let runner = SubprocessRunner::new(&due_config);
         let service = BackupService::new(&mut storage, &due_config, &registry, &runner);
-        service.due_sources(chrono::Utc::now())
+        service.due_sources(jiff::Timestamp::now())
     })
     .await;
 

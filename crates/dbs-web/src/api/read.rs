@@ -197,9 +197,7 @@ impl MultiQuery {
 /// either a full ISO-8601 timestamp or a bare `YYYY-MM-DD` date — same
 /// acceptance rules, translated to a 400 `ApiError` instead of a CLI
 /// error string.
-pub(super) fn parse_date_param(
-    value: Option<String>,
-) -> Result<Option<chrono::DateTime<chrono::Utc>>, ApiError> {
+pub(super) fn parse_date_param(value: Option<String>) -> Result<Option<jiff::Timestamp>, ApiError> {
     let Some(text) = value else {
         return Ok(None);
     };
@@ -210,14 +208,12 @@ pub(super) fn parse_date_param(
     if let Some(dt) = dbs_core::parse_iso(Some(text)) {
         return Ok(Some(dt));
     }
-    chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d")
-        .map(|d| d.and_hms_opt(0, 0, 0).map(|t| t.and_utc()))
-        .map_err(|e| {
-            ApiError(
-                StatusCode::BAD_REQUEST,
-                format!("invalid date {text:?}: {e}"),
-            )
-        })
+    dbs_core::parse_ymd(text).map(Some).map_err(|e| {
+        ApiError(
+            StatusCode::BAD_REQUEST,
+            format!("invalid date {text:?}: {e}"),
+        )
+    })
 }
 
 /// Rejects an inverted `since`/`until` range (closes #275) — shared by
@@ -226,8 +222,8 @@ pub(super) fn parse_date_param(
 /// caller gets a `200 OK` with an empty result instead of a clear
 /// error telling them their dates are backwards.
 pub(super) fn validate_date_range(
-    since: Option<chrono::DateTime<chrono::Utc>>,
-    until: Option<chrono::DateTime<chrono::Utc>>,
+    since: Option<jiff::Timestamp>,
+    until: Option<jiff::Timestamp>,
 ) -> Result<(), ApiError> {
     if let (Some(since), Some(until)) = (since, until) {
         if since > until {

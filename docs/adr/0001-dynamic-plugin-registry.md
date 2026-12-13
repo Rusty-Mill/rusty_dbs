@@ -30,7 +30,7 @@ Rust has no stable ABI. The default calling convention and type layout can
 change between compiler versions, and even between two builds of the
 *same* compiler version with different codegen flags. A `cdylib` exposing
 the `Connector` trait as defined in `crates/dbs-core/src/connector.rs`
-(#4) — `String`, `Vec<T>`, `Box<dyn Iterator<...>>`, `chrono::DateTime`,
+(#4) — `String`, `Vec<T>`, `Box<dyn Iterator<...>>`, `jiff::Timestamp`,
 `serde_json::Value` throughout — cannot cross a dynamic-library boundary
 safely without either (a) locking host and every plugin to the exact same
 rustc version and dependency versions, or (b) a real FFI-safe abstraction

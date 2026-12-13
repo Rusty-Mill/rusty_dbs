@@ -46,12 +46,11 @@
 //! is rebuilt every call, safe to repeat since pages are keyed by slug
 //! and overwritten in place.
 
+use jiff::Timestamp;
+use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::Path;
-
-use chrono::{DateTime, Utc};
-use serde_json::{Map, Value};
 
 use crate::errors::DbsError;
 use crate::export::obsidian::slug;
@@ -178,7 +177,7 @@ fn temp_zip_path(label: &str) -> std::path::PathBuf {
     std::env::temp_dir().join(format!(
         "dbs-{label}-{}-{}",
         std::process::id(),
-        Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        Timestamp::now().as_nanosecond()
     ))
 }
 
@@ -197,7 +196,7 @@ pub fn export_notes(
     out_dir: &Path,
     sources: Option<&[String]>,
     item_types: Option<&[String]>,
-    since: Option<DateTime<Utc>>,
+    since: Option<Timestamp>,
     incremental: bool,
 ) -> Result<ExportResult, DbsError> {
     std::fs::create_dir_all(out_dir)
@@ -221,7 +220,7 @@ pub fn export_notes(
         }
     });
 
-    let run_start = Utc::now();
+    let run_start = Timestamp::now();
     let mut queries = vec![ExportQuery {
         sources: sources.map(|s| s.to_vec()),
         item_types: item_types.map(|s| s.to_vec()),
@@ -344,7 +343,7 @@ pub fn export_wiki_dir(
     out_dir: &Path,
     sources: Option<&[String]>,
     item_types: Option<&[String]>,
-    since: Option<DateTime<Utc>>,
+    since: Option<Timestamp>,
     grouping: &str,
 ) -> Result<ExportResult, DbsError> {
     std::fs::create_dir_all(out_dir)
@@ -458,8 +457,8 @@ mod tests {
             url: Some(format!("https://example.com/{external_id}")),
             body: Some("body text".to_string()),
             tags: vec![],
-            item_created_at: Some(iso_z(Utc::now())),
-            item_updated_at: Some(iso_z(Utc::now())),
+            item_created_at: Some(iso_z(Timestamp::now())),
+            item_updated_at: Some(iso_z(Timestamp::now())),
             content_hash: content_hash.to_string(),
             raw_json: "{}".to_string(),
             deleted: false,

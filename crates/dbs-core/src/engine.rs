@@ -242,7 +242,7 @@ mod tests {
     use super::*;
     use crate::models::Cursor;
     use crate::storage::{ExportQuery, ItemRow, SourceRecord};
-    use chrono::{DateTime, Utc};
+    use jiff::Timestamp;
     use serde_json::json;
     use std::collections::HashSet;
 
@@ -374,7 +374,7 @@ mod tests {
         fn load_cursor(
             &self,
             _source_id: i64,
-        ) -> Result<(Option<Cursor>, Option<DateTime<Utc>>), DbsError> {
+        ) -> Result<(Option<Cursor>, Option<Timestamp>), DbsError> {
             Ok((self.cursor.clone(), None))
         }
 
@@ -640,9 +640,8 @@ mod tests {
 
         #[test]
         fn timestamps_are_formatted_via_iso_z() {
-            use chrono::{TimeZone, Utc};
             let mut item = backup_item(json!({}));
-            item.created_at = Some(Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap());
+            item.created_at = Some("2026-01-01T00:00:00Z".parse::<jiff::Timestamp>().unwrap());
             let prepared =
                 prepare(&item, &Capabilities::default(), &[], &["post".to_string()]).unwrap();
             assert_eq!(
@@ -657,7 +656,7 @@ mod tests {
         use super::super::*;
         use crate::models::Cursor;
         use crate::storage::{ExportQuery, ItemRow, SourceRecord};
-        use chrono::{DateTime, Utc};
+        use jiff::Timestamp;
 
         /// Tracks `live_external_ids`/`soft_delete_missing` calls against
         /// a fixed "existing live" set per (source, tag) pair, so tests
@@ -769,10 +768,7 @@ mod tests {
             ) -> Result<(), DbsError> {
                 unimplemented!()
             }
-            fn load_cursor(
-                &self,
-                _: i64,
-            ) -> Result<(Option<Cursor>, Option<DateTime<Utc>>), DbsError> {
+            fn load_cursor(&self, _: i64) -> Result<(Option<Cursor>, Option<Timestamp>), DbsError> {
                 unimplemented!()
             }
             fn get_run_count(&self, _: i64) -> Result<u64, DbsError> {

@@ -9,7 +9,7 @@ repository.workspace = true
 description = "Ad-hoc YouTube-to-NotebookLM research pipeline for rusty_dbs, mirroring dbs.research in baileyrd/Daily-Backup-System"
 
 [dependencies]
-chrono = "0.4"
+jiff = { version = "1", default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

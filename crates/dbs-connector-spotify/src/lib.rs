@@ -225,7 +225,7 @@ impl SpotifyConnector {
                 .to_string();
             let ts = parse_iso(Some(&added_at));
             if let (Some(h), Some(t)) = (walk.high, ts) {
-                if t < h - chrono::Duration::seconds(OVERLAP_SECONDS) {
+                if t < dbs_core::minus_secs(h, OVERLAP_SECONDS) {
                     stop = true;
                     break;
                 }
@@ -347,7 +347,7 @@ impl Paging {
 /// Paging state for the liked-tracks walk.
 struct TracksWalk {
     /// Incremental early-stop watermark; `None` on a full/reconcile run.
-    high: Option<chrono::DateTime<chrono::Utc>>,
+    high: Option<jiff::Timestamp>,
     max_seen: Option<String>,
     paging: Paging,
 }

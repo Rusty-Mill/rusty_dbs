@@ -314,10 +314,9 @@ impl<'a> BackupService<'a> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
-
-    use chrono::Utc;
+    use jiff::Timestamp;
     use serde_json::Value;
+    use std::collections::HashMap;
 
     use crate::errors::DbsError;
 
@@ -725,8 +724,8 @@ mod tests {
             url: Some(format!("https://www.youtube.com/watch?v={video_id}")),
             body: None,
             tags: vec![],
-            item_created_at: Some(iso_z(Utc::now())),
-            item_updated_at: Some(iso_z(Utc::now())),
+            item_created_at: Some(iso_z(Timestamp::now())),
+            item_updated_at: Some(iso_z(Timestamp::now())),
             content_hash: format!("hash-{external_id}"),
             raw_json: serde_json::to_string(&Value::Object(raw)).unwrap(),
             deleted: false,

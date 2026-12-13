@@ -1,5 +1,5 @@
 //! The `ConnectorRunner` and `ProgressSink` seams the service drives connectors and reports progress through.
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
 use crate::cancel::CancelToken;
 use crate::errors::{ConnectorError, DbsError};
@@ -45,7 +45,7 @@ pub trait ConnectorRunner: Send + Sync {
         source_name: &str,
         mode: &str,
         cursor: Option<&Cursor>,
-        since: Option<DateTime<Utc>>,
+        since: Option<Timestamp>,
         limit: Option<u32>,
         cancel: Option<&CancelToken>,
     ) -> Result<ConnectorRunOutcome, DbsError>;
@@ -66,7 +66,7 @@ pub trait ConnectorRunner: Send + Sync {
         source_name: &str,
         mode: &str,
         cursor: Option<&Cursor>,
-        since: Option<DateTime<Utc>>,
+        since: Option<Timestamp>,
         limit: Option<u32>,
         cancel: Option<&CancelToken>,
         progress: Option<&dyn ProgressSink>,
@@ -106,7 +106,7 @@ impl ConnectorRunner for UnimplementedRunner {
         _source_name: &str,
         _mode: &str,
         _cursor: Option<&Cursor>,
-        _since: Option<DateTime<Utc>>,
+        _since: Option<Timestamp>,
         _limit: Option<u32>,
         _cancel: Option<&CancelToken>,
     ) -> Result<ConnectorRunOutcome, DbsError> {

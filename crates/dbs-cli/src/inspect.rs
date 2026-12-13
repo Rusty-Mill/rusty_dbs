@@ -139,9 +139,7 @@ pub(super) fn cmd_history(
 /// `dbs_core::parse_iso`), falling back to a bare `YYYY-MM-DD` date —
 /// mirrors the reference's `_parse_date`. `None`/empty input is `Ok(None)`;
 /// unparseable text is `Err` with a message ready to print.
-pub(super) fn parse_date_arg(
-    value: Option<&str>,
-) -> Result<Option<chrono::DateTime<chrono::Utc>>, String> {
+pub(super) fn parse_date_arg(value: Option<&str>) -> Result<Option<jiff::Timestamp>, String> {
     let Some(text) = value else { return Ok(None) };
     let text = text.trim();
     if text.is_empty() {
@@ -150,10 +148,9 @@ pub(super) fn parse_date_arg(
     if let Some(dt) = parse_iso(Some(text)) {
         return Ok(Some(dt));
     }
-    match chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d") {
-        Ok(date) => Ok(date.and_hms_opt(0, 0, 0).map(|t| t.and_utc())),
-        Err(e) => Err(format!("Invalid date {text:?}: {e}")),
-    }
+    dbs_core::parse_ymd(text)
+        .map(Some)
+        .map_err(|e| format!("Invalid date {text:?}: {e}"))
 }
 
 /// Compact byte count, e.g. `"512 B"`, `"3.4 KiB"`, `"1.2 GiB"`. Mirrors
