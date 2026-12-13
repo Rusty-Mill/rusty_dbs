@@ -80,7 +80,7 @@ fn concurrent_installs_of_one_capture_never_interleave() {
             std::thread::spawn(move || {
                 let body =
                     format!("# Netscape HTTP Cookie File\n.a.com\tTRUE\t/\tFALSE\t0\tn\t{i}\n");
-                install_capture(
+                install_bytes(
                     "browser_cookies",
                     body.as_bytes(),
                     &path,
@@ -127,7 +127,7 @@ fn a_failed_restore_keeps_the_backup_and_reports_a_recovery_error() {
             std::fs::rename(from, to)
         }
     };
-    let err = install_capture("browser_cookies", COOKIES, &path, &rename, || {
+    let err = install_bytes("browser_cookies", COOKIES, &path, &rename, || {
         Err(ApiError(
             StatusCode::INTERNAL_SERVER_ERROR,
             "register failed".into(),
@@ -153,8 +153,7 @@ fn an_unresolved_backup_blocks_the_next_import_and_is_never_overwritten() {
     let dir = install_dir("blocked");
     let path = dir.join("cap");
     std::fs::write(dir.join("cap.old"), b"only-copy").unwrap();
-    let err =
-        install_capture("browser_cookies", COOKIES, &path, &fs_rename, || Ok(())).unwrap_err();
+    let err = install_bytes("browser_cookies", COOKIES, &path, &fs_rename, || Ok(())).unwrap_err();
     assert_eq!(err.0, StatusCode::CONFLICT);
     assert!(err.1.contains("cap.old"));
     assert_eq!(std::fs::read(dir.join("cap.old")).unwrap(), b"only-copy");
@@ -177,7 +176,7 @@ fn a_failed_swap_restores_the_previous_capture() {
             std::fs::rename(from, to)
         }
     };
-    install_capture("browser_cookies", COOKIES, &path, &rename, || Ok(())).unwrap_err();
+    install_bytes("browser_cookies", COOKIES, &path, &rename, || Ok(())).unwrap_err();
     assert_eq!(std::fs::read(&path).unwrap(), b"previous-capture");
     let mut left: Vec<_> = std::fs::read_dir(&dir)
         .unwrap()
@@ -185,4 +184,53 @@ fn a_failed_swap_restores_the_previous_capture() {
         .collect();
     left.sort();
     assert_eq!(left, ["cap"]);
+}
+
+/// Test shim: stages `data` as an upload file, then installs it.
+fn install_bytes(
+    kind: &str,
+    data: &[u8],
+    path: &FsPath,
+    rename: Rename,
+    register: impl FnOnce() -> Result<(), ApiError>,
+) -> Result<(), ApiError> {
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let up = std::env::temp_dir().join(format!("dbs-upload-{}-{n}", std::process::id()));
+    std::fs::write(&up, data).unwrap();
+    let result = install_capture(kind, &up, path, rename, register);
+    std::fs::remove_file(&up).ok();
+    result
+}
+
+#[test]
+fn a_failed_zip_import_leaves_the_existing_profile_unchanged() {
+    use std::io::Write;
+    let dir = std::env::temp_dir().join(format!("dbs-zip-stage-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::create_dir_all(dir.join("profile/Default")).unwrap();
+    let path = dir.join("profile");
+    std::fs::write(path.join("Default/Cookies"), b"old").unwrap();
+    let mut buf = std::io::Cursor::new(Vec::new());
+    {
+        let mut zip = zip::ZipWriter::new(&mut buf);
+        let o: zip::write::FileOptions<()> = zip::write::FileOptions::default();
+        zip.start_file("w/Default/Cookies", o).unwrap();
+        zip.write_all(b"new").unwrap();
+        zip.start_file("w/../../evil", o).unwrap();
+        zip.write_all(b"x").unwrap();
+        zip.finish().unwrap();
+    }
+    let err = install_bytes("browser_session", buf.get_ref(), &path, &fs_rename, || {
+        Ok(())
+    })
+    .unwrap_err();
+    assert_eq!(err.0, StatusCode::BAD_REQUEST);
+    assert_eq!(std::fs::read(path.join("Default/Cookies")).unwrap(), b"old");
+    let names: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(names.len(), 1, "staging/backup left behind: {names:?}");
+    std::fs::remove_dir_all(&dir).ok();
 }

@@ -111,8 +111,10 @@ pub(crate) use setup::*;
 use sources::*;
 
 /// Upload cap for session imports. axum's 2 MiB default rejects any real
-/// Chromium profile zip (tens of MB); one upload is buffered at a time.
+/// Chromium profile zip (tens of MB); uploads stream to a temp file, one at a time.
 const MAX_IMPORT_BYTES: usize = 256 * 1024 * 1024;
+/// Body cap: the file cap plus multipart framing.
+const MAX_IMPORT_BODY: usize = MAX_IMPORT_BYTES + 1024 * 1024;
 
 pub(crate) fn router() -> Router<AppState> {
     let r = Router::new()
@@ -137,7 +139,7 @@ pub(crate) fn router() -> Router<AppState> {
         .route("/api/secrets/:name", delete(delete_secret))
         .route(
             "/api/secrets/:name/import",
-            post(import_secret).layer(DefaultBodyLimit::max(MAX_IMPORT_BYTES)),
+            post(import_secret).layer(DefaultBodyLimit::max(MAX_IMPORT_BODY)),
         )
         .route("/api/backup", post(start_backup))
         .route("/api/backup/current", get(current_backup))
@@ -149,11 +151,11 @@ pub(crate) fn router() -> Router<AppState> {
         .route("/api/capture/input", post(capture_input))
         .route(
             "/api/connectors/:type/import",
-            post(import_connector).layer(DefaultBodyLimit::max(MAX_IMPORT_BYTES)),
+            post(import_connector).layer(DefaultBodyLimit::max(MAX_IMPORT_BODY)),
         )
         .route(
             "/api/sources/:name/import",
-            post(import_source).layer(DefaultBodyLimit::max(MAX_IMPORT_BYTES)),
+            post(import_source).layer(DefaultBodyLimit::max(MAX_IMPORT_BODY)),
         )
         .route("/api/export", get(export_download))
         .route("/api/export/profiles", get(export_profiles))

@@ -258,21 +258,41 @@ pub(super) fn register_capture(
     .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
 }
 
-/// Validates an uploaded session artifact for capture `kind` and writes it
-/// to `target_path` (owner-only). Nothing is written when validation fails.
-pub(super) fn store_capture(kind: &str, data: &[u8], target_path: &FsPath) -> Result<(), ApiError> {
+/// Largest cookies / storage-state upload (they are small text files).
+const MAX_TEXT_UPLOAD: u64 = 8 * 1024 * 1024;
+
+/// Validates the uploaded session artifact at `upload` for capture `kind` and
+/// writes it to `target_path` (owner-only). A zip is read from disk, never
+/// held whole in memory.
+pub(super) fn store_capture(
+    kind: &str,
+    upload: &FsPath,
+    target_path: &FsPath,
+) -> Result<(), ApiError> {
     let bad = |e: String| ApiError(StatusCode::BAD_REQUEST, e);
-    match kind {
-        "browser_session" => crate::setup::extract_session_zip(data, target_path).map_err(bad),
-        "browser_cookies" => {
-            crate::setup::validate_netscape_cookies(&String::from_utf8_lossy(data)).map_err(bad)?;
-            write_capture_file(target_path, data)
-        }
-        _ => {
-            crate::setup::validate_storage_state(&String::from_utf8_lossy(data)).map_err(bad)?;
-            write_capture_file(target_path, data)
-        }
+    let io = |e: std::io::Error| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+    let file = std::fs::File::open(upload).map_err(io)?;
+    if kind == "browser_session" {
+        return crate::setup::extract_session_zip_from(file, target_path).map_err(bad);
     }
+    let mut data = Vec::new();
+    std::io::Read::read_to_end(
+        &mut std::io::Read::take(file, MAX_TEXT_UPLOAD + 1),
+        &mut data,
+    )
+    .map_err(io)?;
+    if data.len() as u64 > MAX_TEXT_UPLOAD {
+        return Err(bad(
+            "the file is too large for this kind of capture".to_string()
+        ));
+    }
+    let text = String::from_utf8_lossy(&data);
+    if kind == "browser_cookies" {
+        crate::setup::validate_netscape_cookies(&text).map_err(bad)?;
+    } else {
+        crate::setup::validate_storage_state(&text).map_err(bad)?;
+    }
+    write_capture_file(target_path, &data)
 }
 
 /// Removes a file or directory we own, never following a symlink.
@@ -301,7 +321,7 @@ pub(super) type Rename<'a> = &'a dyn Fn(&FsPath, &FsPath) -> std::io::Result<()>
 /// paths or contents. `rename` is injectable so tests can fail it.
 pub(super) fn install_capture(
     kind: &str,
-    data: &[u8],
+    upload: &FsPath,
     path: &FsPath,
     rename: Rename,
     register: impl FnOnce() -> Result<(), ApiError>,
@@ -329,7 +349,7 @@ pub(super) fn install_capture(
         ));
     }
     discard(&staged);
-    if let Err(e) = store_capture(kind, data, &staged) {
+    if let Err(e) = store_capture(kind, upload, &staged) {
         discard(&staged);
         return Err(e);
     }
@@ -368,30 +388,78 @@ pub(super) fn install_capture(
     Ok(())
 }
 
-/// Only one import upload is buffered at a time, so memory stays bounded by
-/// [`MAX_IMPORT_BYTES`] however many requests arrive.
-static UPLOAD_SLOT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+/// One import at a time holds the upload slot, so disk use stays bounded by
+/// [`MAX_IMPORT_BYTES`] plus one extraction, however many requests arrive.
+static UPLOAD_SLOT: std::sync::LazyLock<std::sync::Arc<tokio::sync::Semaphore>> =
+    std::sync::LazyLock::new(|| std::sync::Arc::new(tokio::sync::Semaphore::new(1)));
 
-/// Reads the single `file` field of an upload. The returned permit must be
-/// held while the bytes are in use.
+/// An upload streamed to a private temp file. The slot and the file live as
+/// long as this value, so moving it into the worker keeps both bounded for the
+/// worker's whole lifetime, and dropping it (including when the request is
+/// cancelled) deletes the file.
+pub(super) struct Upload {
+    pub(super) path: PathBuf,
+    _slot: tokio::sync::OwnedSemaphorePermit,
+}
+
+impl Drop for Upload {
+    fn drop(&mut self) {
+        std::fs::remove_file(&self.path).ok();
+    }
+}
+
+/// Streams the single `file` field of an upload into `dir` (created private),
+/// refusing more than [`MAX_IMPORT_BYTES`]. Waits for the slot before reading
+/// any of the body.
 pub(super) async fn read_upload(
     mut multipart: Multipart,
-) -> Result<(axum::body::Bytes, tokio::sync::SemaphorePermit<'static>), ApiError> {
+    dir: &FsPath,
+) -> Result<Upload, ApiError> {
+    use tokio::io::AsyncWriteExt;
     let bad = |e: String| ApiError(StatusCode::BAD_REQUEST, e);
-    // Queue (without reading the body) until the previous upload is done.
-    let permit = UPLOAD_SLOT
-        .acquire()
+    let io = |e: std::io::Error| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+    let slot = UPLOAD_SLOT
+        .clone()
+        .acquire_owned()
         .await
         .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    while let Some(field) = multipart
+    crate::setup::ensure_private_dir(dir)
+        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    // Leftovers of an interrupted upload; we hold the only slot.
+    for entry in std::fs::read_dir(dir).map_err(io)?.flatten() {
+        if entry.file_name().to_string_lossy().starts_with(".upload-") {
+            std::fs::remove_file(entry.path()).ok();
+        }
+    }
+    while let Some(mut field) = multipart
         .next_field()
         .await
         .map_err(|e| bad(e.to_string()))?
     {
-        if field.name() == Some("file") {
-            let bytes = field.bytes().await.map_err(|e| bad(e.to_string()))?;
-            return Ok((bytes, permit));
+        if field.name() != Some("file") {
+            continue;
         }
+        let mut opts = tokio::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        opts.mode(0o600);
+        let path = dir.join(format!(".upload-{}", std::process::id()));
+        let file = opts.open(&path).await.map_err(io)?;
+        let upload = Upload { path, _slot: slot };
+        let mut out = tokio::io::BufWriter::new(file);
+        let mut total: usize = 0;
+        while let Some(chunk) = field.chunk().await.map_err(|e| bad(e.to_string()))? {
+            total += chunk.len();
+            if total > super::MAX_IMPORT_BYTES {
+                return Err(ApiError(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "the upload is larger than the import limit".to_string(),
+                ));
+            }
+            out.write_all(&chunk).await.map_err(io)?;
+        }
+        out.flush().await.map_err(io)?;
+        return Ok(upload);
     }
     Err(bad("no \"file\" field in the upload".to_string()))
 }
@@ -414,9 +482,8 @@ pub(super) async fn import_capture(
     multipart: Multipart,
 ) -> Result<Json<Value>, ApiError> {
     require_setup_enabled(state)?;
-    let (data, _permit) = read_upload(multipart).await?;
-
     let config = state.config.current();
+    let upload = read_upload(multipart, &config.base_dir.join("captures")).await?;
     let result = tokio::task::spawn_blocking(move || -> Result<Value, ApiError> {
         let mut storage = open_storage(&config)?;
         let (registry, _report) = build_registry(&config);
@@ -432,8 +499,9 @@ pub(super) async fn import_capture(
         }
 
         let target_path = capture_target_path(&config, &target, &spec)?;
-        store_capture(&spec.kind, &data, &target_path)?;
-        register_capture(&config, &spec, &target_path)?;
+        install_capture(&spec.kind, &upload.path, &target_path, &fs_rename, || {
+            register_capture(&config, &spec, &target_path)
+        })?;
 
         Ok(json!({
             "note": format!("Imported \u{2014} {} set.", spec.secret_key),
