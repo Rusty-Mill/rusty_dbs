@@ -28,6 +28,7 @@ use crate::storage::migrations;
 pub fn open_connection(path: &str) -> Result<Connection, DbsError> {
     let is_memory = path.is_empty() || path == ":memory:" || path.starts_with("file::memory:");
 
+    let mut backup_target = None;
     let mut conn = if is_memory {
         Connection::open_in_memory()
             .map_err(|e| DbsError::Storage(format!("failed to open in-memory database: {e}")))?
@@ -40,8 +41,10 @@ pub fn open_connection(path: &str) -> Result<Connection, DbsError> {
                 ))
             })?;
         }
-        Connection::open(&expanded)
-            .map_err(|e| DbsError::Storage(format!("failed to open database {expanded:?}: {e}")))?
+        let conn = Connection::open(&expanded)
+            .map_err(|e| DbsError::Storage(format!("failed to open database {expanded:?}: {e}")))?;
+        backup_target = Some(expanded);
+        conn
     };
 
     conn.pragma_update(None, "journal_mode", "WAL")
@@ -53,8 +56,32 @@ pub fn open_connection(path: &str) -> Result<Connection, DbsError> {
     conn.pragma_update(None, "busy_timeout", 30_000i64)
         .map_err(|e| DbsError::Storage(format!("failed to set busy_timeout: {e}")))?;
 
+    if let Some(path) = backup_target {
+        backup_before_migrate(&conn, &path)?;
+    }
     migrations::migrate(&mut conn)?;
     Ok(conn)
+}
+
+/// Snapshots an existing database (`VACUUM INTO`) beside itself as
+/// `<path>.pre-migrate-v<from>-<unix_ms>.bak` when migrations are pending.
+/// Fresh databases (nothing applied yet) and up-to-date ones are left
+/// alone. Fails closed: an error here aborts before any migration runs.
+fn backup_before_migrate(conn: &Connection, path: &str) -> Result<Option<String>, DbsError> {
+    let (current, todo) = migrations::pending(conn)?;
+    if current == 0 || todo == 0 {
+        return Ok(None);
+    }
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis());
+    let dest = format!("{path}.pre-migrate-v{current}-{ms}.bak");
+    conn.execute("VACUUM INTO ?1", [&dest]).map_err(|e| {
+        DbsError::Storage(format!(
+            "refusing to migrate: backup to {dest:?} failed: {e}"
+        ))
+    })?;
+    Ok(Some(dest))
 }
 
 /// Minimal `~` expansion (home directory only, at the start of the path)
@@ -97,6 +124,78 @@ mod tests {
             .pragma_query_value(None, "busy_timeout", |r| r.get(0))
             .unwrap();
         assert_eq!(busy_timeout, 30_000);
+    }
+
+    fn tmp(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("rusty_dbs_bk_{name}_{}", std::process::id()));
+        std::fs::remove_dir_all(&d).ok();
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn baks(dir: &Path) -> Vec<std::path::PathBuf> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.to_string_lossy().contains(".pre-migrate-"))
+            .collect()
+    }
+
+    /// Creates a DB with only migration 1 applied.
+    fn old_db(path: &Path) {
+        let conn = Connection::open(path).unwrap();
+        let (v, sql) = migrations::MIGRATIONS[0];
+        for s in sql.split(';').map(str::trim).filter(|s| !s.is_empty()) {
+            conn.execute(s, []).unwrap();
+        }
+        conn.execute(
+            "INSERT INTO schema_migrations(version, applied_at) VALUES (?1, 'x')",
+            [v],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn pending_migrations_trigger_a_backup() {
+        let dir = tmp("pending");
+        let db = dir.join("a.sqlite3");
+        old_db(&db);
+        drop(open_connection(db.to_str().unwrap()).unwrap());
+        let b = baks(&dir);
+        assert_eq!(b.len(), 1);
+        let name = b[0].file_name().unwrap().to_string_lossy().into_owned();
+        assert!(name.contains("pre-migrate-v1-"), "{name}");
+        let bk = Connection::open(&b[0]).unwrap();
+        assert_eq!(
+            migrations::pending(&bk).unwrap().0,
+            1,
+            "pre-migration schema"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn no_backup_for_fresh_or_current_databases() {
+        let dir = tmp("none");
+        let db = dir.join("a.sqlite3");
+        drop(open_connection(db.to_str().unwrap()).unwrap()); // fresh
+        drop(open_connection(db.to_str().unwrap()).unwrap()); // current
+        assert!(baks(&dir).is_empty());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn backup_failure_aborts_the_migration() {
+        let dir = tmp("fail");
+        let db = dir.join("a.sqlite3");
+        old_db(&db);
+        let conn = Connection::open(&db).unwrap();
+        // Destination directory does not exist, so the snapshot fails.
+        let unwritable = dir.join("missing").join("a.sqlite3");
+        let err = backup_before_migrate(&conn, unwritable.to_str().unwrap()).unwrap_err();
+        assert!(err.to_string().contains("refusing to migrate"), "{err}");
+        assert_eq!(migrations::pending(&conn).unwrap().0, 1, "nothing migrated");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

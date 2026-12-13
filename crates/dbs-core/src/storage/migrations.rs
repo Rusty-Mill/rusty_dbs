@@ -191,6 +191,19 @@ fn applied_versions(conn: &Connection) -> rusqlite::Result<std::collections::Has
     rows.collect()
 }
 
+/// Highest applied version (0 for a database with none) and the number of
+/// migrations still pending.
+pub fn pending(conn: &Connection) -> Result<(i64, usize), DbsError> {
+    let applied = applied_versions(conn)
+        .map_err(|e| DbsError::Storage(format!("failed to read applied migrations: {e}")))?;
+    let current = applied.iter().copied().max().unwrap_or(0);
+    let todo = MIGRATIONS
+        .iter()
+        .filter(|(v, _)| !applied.contains(v))
+        .count();
+    Ok((current, todo))
+}
+
 fn split_statements(sql: &str) -> Vec<&str> {
     sql.split(';')
         .map(str::trim)
