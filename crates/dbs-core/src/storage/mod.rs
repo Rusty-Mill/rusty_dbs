@@ -33,11 +33,10 @@ pub mod migrations;
 pub mod sqlite;
 pub mod sqlite_storage;
 
+use jiff::Timestamp;
+use serde_json::Value;
 use std::collections::HashMap;
 use std::path::Path;
-
-use chrono::{DateTime, Utc};
-use serde_json::Value;
 
 use crate::errors::DbsError;
 use crate::models::Cursor;
@@ -134,10 +133,10 @@ pub struct ExportQuery {
     /// Restrict to items carrying any of these tags (a playlist, a
     /// subreddit, ...); `None`/empty means no tag filter.
     pub tags: Option<Vec<String>>,
-    pub since: Option<DateTime<Utc>>,
-    pub until: Option<DateTime<Utc>>,
-    pub since_updated: Option<DateTime<Utc>>,
-    pub until_updated: Option<DateTime<Utc>>,
+    pub since: Option<Timestamp>,
+    pub until: Option<Timestamp>,
+    pub since_updated: Option<Timestamp>,
+    pub until_updated: Option<Timestamp>,
     pub include_deleted: bool,
     /// Read only by the archive exporter.
     pub include_revisions: bool,
@@ -291,10 +290,7 @@ pub trait Storage: Send {
         run_id: i64,
     ) -> Result<(), DbsError>;
 
-    fn load_cursor(
-        &self,
-        source_id: i64,
-    ) -> Result<(Option<Cursor>, Option<DateTime<Utc>>), DbsError>;
+    fn load_cursor(&self, source_id: i64) -> Result<(Option<Cursor>, Option<Timestamp>), DbsError>;
 
     fn get_run_count(&self, source_id: i64) -> Result<u64, DbsError>;
 
@@ -576,7 +572,7 @@ mod tests {
         fn load_cursor(
             &self,
             _source_id: i64,
-        ) -> Result<(Option<Cursor>, Option<DateTime<Utc>>), DbsError> {
+        ) -> Result<(Option<Cursor>, Option<Timestamp>), DbsError> {
             Ok((None, None))
         }
 

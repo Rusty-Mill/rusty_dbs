@@ -22,11 +22,10 @@
 //! Jitter/backoff use a deterministic LCG (no global RNG) so behavior is
 //! reproducible in tests, same as the reference.
 
+use jiff::Timestamp;
 use std::collections::VecDeque;
 use std::fmt;
 use std::time::{Duration, Instant};
-
-use chrono::{DateTime, Utc};
 
 use crate::errors::ConnectorError;
 
@@ -35,17 +34,16 @@ const RETRY_STATUS: [u16; 5] = [429, 500, 502, 503, 504];
 /// Seconds to wait, from either `Retry-After` form (delta-seconds or an
 /// HTTP-date). `now` is injectable for deterministic tests; a past
 /// HTTP-date clamps to zero.
-fn parse_retry_after(value: Option<&str>, now: Option<DateTime<Utc>>) -> Option<Duration> {
+fn parse_retry_after(value: Option<&str>, now: Option<Timestamp>) -> Option<Duration> {
     let value = value?;
     if let Ok(secs) = value.trim().parse::<f64>() {
         return Some(Duration::from_secs_f64(secs.max(0.0)));
     }
-    let when = DateTime::parse_from_rfc2822(value)
-        .ok()?
-        .with_timezone(&Utc);
-    let reference = now.unwrap_or_else(Utc::now);
-    let millis = (when - reference).num_milliseconds().max(0);
-    Some(Duration::from_millis(millis as u64))
+    let when = jiff::fmt::rfc2822::parse(value).ok()?.timestamp();
+    let reference = now.unwrap_or_else(Timestamp::now);
+    Some(Duration::from_millis(
+        crate::timeutil::elapsed_ms(reference, when) as u64,
+    ))
 }
 
 /// Outcome of a request that didn't return a usable response.
@@ -287,7 +285,6 @@ impl ManagedHttpClient {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
     use std::sync::{Arc, Mutex};
 
     fn sleepless_client() -> (ManagedHttpClient, Arc<Mutex<Vec<Duration>>>) {
@@ -317,7 +314,7 @@ mod tests {
 
     #[test]
     fn parse_retry_after_http_date_future() {
-        let now = Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap();
+        let now = "2026-01-01T00:00:00Z".parse::<Timestamp>().unwrap();
         // 30 seconds after `now`, in HTTP-date (RFC 2822-compatible) form.
         let future = "Thu, 01 Jan 2026 00:00:30 GMT";
         let wait = parse_retry_after(Some(future), Some(now)).unwrap();
@@ -326,7 +323,7 @@ mod tests {
 
     #[test]
     fn parse_retry_after_past_http_date_clamps_to_zero() {
-        let now = Utc.with_ymd_and_hms(2026, 1, 1, 0, 1, 0).unwrap();
+        let now = "2026-01-01T00:01:00Z".parse::<Timestamp>().unwrap();
         let past = "Thu, 01 Jan 2026 00:00:00 GMT";
         assert_eq!(
             parse_retry_after(Some(past), Some(now)),

@@ -35,10 +35,6 @@
 //! #166/ADR-0002) reads `feeds` from a real source's config. Tested
 //! directly against the `Connector` trait and fixture HTTP responses.
 
-use std::cell::RefCell;
-use std::path::PathBuf;
-
-use chrono::{DateTime, Utc};
 use dbs_connector_support::{step_fetch, Step};
 use dbs_core::export_profile::ExportProfile;
 use dbs_core::parse_iso;
@@ -46,6 +42,9 @@ use dbs_core::{
     BackupItem, Capabilities, Checkpoint, Connector, ConnectorError, Cursor, FetchEvent, ItemKind,
     ManagedHttpClient, MediaRef, RunContext,
 };
+use jiff::Timestamp;
+use std::cell::RefCell;
+use std::path::PathBuf;
 
 const ATOM_NS: &str = "http://www.w3.org/2005/Atom";
 const ITUNES_NS: &str = "http://www.itunes.com/dtds/podcast-1.0.dtd";
@@ -248,7 +247,7 @@ struct Episode {
     title: Option<String>,
     link: Option<String>,
     description: Option<String>,
-    published: Option<DateTime<Utc>>,
+    published: Option<Timestamp>,
     enclosure_url: Option<String>,
     enclosure_type: Option<String>,
     enclosure_length: Option<String>,
@@ -394,12 +393,12 @@ fn direct_text(node: roxmltree::Node, ns: Option<&str>, name: &str) -> Option<St
 
 /// RFC 2822 (the common `pubDate` format) with an ISO-8601 fallback —
 /// some feeds put ISO stamps in `pubDate` despite the spec.
-fn parse_pub_date(value: &str) -> Option<DateTime<Utc>> {
+fn parse_pub_date(value: &str) -> Option<Timestamp> {
     if value.is_empty() {
         return None;
     }
-    if let Ok(dt) = DateTime::parse_from_rfc2822(value) {
-        return Some(dt.with_timezone(&Utc));
+    if let Ok(dt) = jiff::fmt::rfc2822::parse(value) {
+        return Some(dt.timestamp());
     }
     parse_iso(Some(value))
 }

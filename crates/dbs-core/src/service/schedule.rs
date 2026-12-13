@@ -1,5 +1,5 @@
 //! Pure scheduling policy: due-date windows, run-mode selection and the VPN guard.
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use jiff::{SignedDuration, Timestamp};
 
 use super::BackupService;
 use crate::capabilities::Capabilities;
@@ -18,28 +18,21 @@ pub(super) const DEFAULT_RECONCILE_EVERY: u32 = 7;
 /// varying times (cron drift, a laptop waking late) never skips a whole
 /// period. Unknown/missing schedules fall back to daily, same as the
 /// reference.
-pub(super) fn schedule_slack(schedule: &str) -> ChronoDuration {
+pub(super) fn schedule_slack(schedule: &str) -> SignedDuration {
     match schedule.to_ascii_lowercase().as_str() {
-        "hourly" => ChronoDuration::minutes(50),
-        "weekly" => ChronoDuration::days(6),
-        _ => ChronoDuration::hours(20),
+        "hourly" => SignedDuration::from_mins(50),
+        "weekly" => SignedDuration::from_hours(144),
+        _ => SignedDuration::from_hours(20),
     }
 }
 
 /// `None` means due right now (never run, or unreadable history) —
 /// mirrors the reference's `_next_due_at`.
-pub(super) fn next_due_at(
-    last_started: Option<DateTime<Utc>>,
-    schedule: &str,
-) -> Option<DateTime<Utc>> {
+pub(super) fn next_due_at(last_started: Option<Timestamp>, schedule: &str) -> Option<Timestamp> {
     last_started.map(|last| last + schedule_slack(schedule))
 }
 
-pub(super) fn is_due(
-    last_started: Option<DateTime<Utc>>,
-    schedule: &str,
-    now: DateTime<Utc>,
-) -> bool {
+pub(super) fn is_due(last_started: Option<Timestamp>, schedule: &str, now: Timestamp) -> bool {
     match next_due_at(last_started, schedule) {
         Some(due) => now >= due,
         None => true,
@@ -107,7 +100,7 @@ pub(super) fn vpn_guard_skip(
     config: &Config,
     name: &str,
     sc: &SourceConfig,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Option<RunResult> {
     if !sc.requires_vpn || config.vpn_guard == VpnGuard::Off {
         return None;
@@ -130,7 +123,7 @@ impl<'a> BackupService<'a> {
     /// Mirrors the reference's `_is_due`: `true` if `name`'s `schedule`
     /// cadence has elapsed since its last run (or it has never run at
     /// all — a never-run source is always due).
-    pub(super) fn source_is_due(&self, name: &str, now: DateTime<Utc>) -> Result<bool, DbsError> {
+    pub(super) fn source_is_due(&self, name: &str, now: Timestamp) -> Result<bool, DbsError> {
         let last_started = match self.storage.get_source(name)? {
             Some(src) => self
                 .storage
@@ -157,7 +150,7 @@ impl<'a> BackupService<'a> {
     /// tick with nothing due never spawns one — `backup_all`'s own
     /// `only_due` filter would happily no-op on an empty source list,
     /// but that would still mean one job-history entry per idle tick.
-    pub fn due_sources(&self, now: DateTime<Utc>) -> Result<Vec<String>, DbsError> {
+    pub fn due_sources(&self, now: Timestamp) -> Result<Vec<String>, DbsError> {
         let mut names: Vec<&String> = self
             .config
             .sources
@@ -179,8 +172,6 @@ impl<'a> BackupService<'a> {
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
-
-    use chrono::{Duration as ChronoDuration, Utc};
 
     use super::*;
 
@@ -275,7 +266,7 @@ mod tests {
     fn vpn_guard_skip_is_none_when_not_required() {
         let config = test_config(HashMap::new());
         let sc = test_source_config("a", "raindrop");
-        assert!(vpn_guard_skip(&config, "a", &sc, Utc::now()).is_none());
+        assert!(vpn_guard_skip(&config, "a", &sc, Timestamp::now()).is_none());
     }
 
     #[test]
@@ -284,7 +275,7 @@ mod tests {
         config.vpn_guard = VpnGuard::Off;
         let mut sc = test_source_config("a", "raindrop");
         sc.requires_vpn = true;
-        assert!(vpn_guard_skip(&config, "a", &sc, Utc::now()).is_none());
+        assert!(vpn_guard_skip(&config, "a", &sc, Timestamp::now()).is_none());
     }
 
     #[test]
@@ -292,7 +283,7 @@ mod tests {
         let config = test_config(HashMap::new());
         let mut sc = test_source_config("a", "raindrop");
         sc.requires_vpn = true;
-        let result = vpn_guard_skip(&config, "a", &sc, Utc::now()).unwrap();
+        let result = vpn_guard_skip(&config, "a", &sc, Timestamp::now()).unwrap();
         assert_eq!(result.status, RunStatus::Skipped);
         assert!(result.error.unwrap().contains("requires_vpn"));
     }
@@ -303,7 +294,7 @@ mod tests {
         config.vpn_guard = VpnGuard::Warn;
         let mut sc = test_source_config("a", "raindrop");
         sc.requires_vpn = true;
-        assert!(vpn_guard_skip(&config, "a", &sc, Utc::now()).is_none());
+        assert!(vpn_guard_skip(&config, "a", &sc, Timestamp::now()).is_none());
     }
 
     #[test]
@@ -313,15 +304,15 @@ mod tests {
 
     #[test]
     fn is_due_is_true_when_never_run() {
-        assert!(is_due(None, "daily", Utc::now()));
+        assert!(is_due(None, "daily", Timestamp::now()));
     }
 
     #[test]
     fn is_due_respects_the_daily_slack_window() {
-        let now = Utc::now();
-        let just_ran = now - ChronoDuration::hours(1);
+        let now = Timestamp::now();
+        let just_ran = now - SignedDuration::from_hours(1);
         assert!(!is_due(Some(just_ran), "daily", now));
-        let long_ago = now - ChronoDuration::hours(21);
+        let long_ago = now - SignedDuration::from_hours(21);
         assert!(is_due(Some(long_ago), "daily", now));
     }
 }

@@ -2,12 +2,11 @@
 //! each channel's upload feed (`feeds/videos.xml?channel_id=…`, the
 //! latest 15 uploads, no Data API quota).
 
+use dbs_clip::youtube::VideoId;
+use jiff::civil::Date;
 use std::collections::BTreeSet;
 use std::fmt;
 use std::path::Path;
-
-use chrono::{DateTime, NaiveDate};
-use dbs_clip::youtube::VideoId;
 
 const ATOM: &str = "http://www.w3.org/2005/Atom";
 const YT: &str = "http://www.youtube.com/xml/schemas/2015";
@@ -97,7 +96,7 @@ pub struct FeedEntry {
     pub channel_id: ChannelId,
     pub channel: String,
     pub title: String,
-    pub published: Option<NaiveDate>,
+    pub published: Option<Date>,
     pub description: String,
 }
 
@@ -146,9 +145,7 @@ fn feed_entry(entry: &roxmltree::Node<'_, '_>) -> Option<FeedEntry> {
         .and_then(|a| a.children().find(|n| n.has_tag_name((ATOM, "name"))))
         .and_then(|n| n.text())
         .unwrap_or_default();
-    let published = DateTime::parse_from_rfc3339(&text(ATOM, "published"))
-        .ok()
-        .map(|d| d.date_naive());
+    let published = dbs_clip::rfc3339_date(&text(ATOM, "published"));
     Some(FeedEntry {
         id: VideoId::parse(&text(YT, "videoId"))?,
         channel_id: ChannelId::parse(&text(YT, "channelId"))?,
@@ -203,7 +200,7 @@ mod tests {
         assert_eq!(first.channel_id.as_str(), "UCabcdefghijklmnopqrstuv");
         assert_eq!(first.channel, "Ops Talks");
         assert_eq!(first.title, "Cron & friends");
-        assert_eq!(first.published, NaiveDate::from_ymd_opt(2026, 11, 30));
+        assert_eq!(first.published, Date::new(2026, 11, 30).ok());
         assert_eq!(
             first.description,
             "Scheduling, the boring way.\nLinks below."

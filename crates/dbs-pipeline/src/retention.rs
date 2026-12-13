@@ -14,12 +14,11 @@
 //! are deleted, and each deletion is recorded as an `expired` ledger line.
 //! [`plan`] lists everything first, so a dry run shows the deletions.
 
+use jiff::Timestamp;
 use std::collections::HashSet;
 use std::fmt;
 use std::io;
 use std::path::Path;
-
-use chrono::{DateTime, Duration, Utc};
 
 use crate::ledger::{Entry, Ledger, Status};
 use crate::reddit_followed::followed_post;
@@ -42,7 +41,7 @@ pub enum Promotion {
 pub struct Verdict {
     pub key: ItemKey,
     /// When its note was written (its ledger `done` line).
-    pub written: DateTime<Utc>,
+    pub written: Timestamp,
     /// `None`: expire it.
     pub kept: Option<Promotion>,
 }
@@ -58,7 +57,9 @@ impl fmt::Display for Verdict {
             f,
             "{}\t{action}\twritten {}",
             self.key,
-            self.written.date_naive()
+            self.written
+                .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+                .date()
         )
     }
 }
@@ -73,8 +74,8 @@ pub struct Expired {
 
 /// Every followed thread written more than [`RAW_TTL_DAYS`] days before
 /// `now`, oldest first, with whether it expires or is kept.
-pub fn plan(ledger: &Ledger, cited: &HashSet<ItemKey>, now: DateTime<Utc>) -> Vec<Verdict> {
-    let cutoff = now - Duration::days(RAW_TTL_DAYS);
+pub fn plan(ledger: &Ledger, cited: &HashSet<ItemKey>, now: Timestamp) -> Vec<Verdict> {
+    let cutoff = dbs_core::minus_secs(now, RAW_TTL_DAYS * 86_400);
     let mut verdicts: Vec<Verdict> = ledger
         .done_of(SourceKind::Reddit)
         .into_iter()
@@ -151,7 +152,7 @@ fn expired_entry(key: &ItemKey, reason: String) -> Entry {
         resolved_url: None,
         fetch_path: None,
         content_hash: None,
-        at: Utc::now(),
+        at: Timestamp::now(),
         reason: Some(reason),
         duplicate_of: None,
         incomplete: false,

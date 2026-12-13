@@ -140,7 +140,7 @@ impl ReadwiseConnector {
             if let Some(since) = watermark.as_deref().and_then(|w| parse_iso(Some(w))) {
                 params.push((
                     "updated__gt",
-                    dbs_core::iso_z(since - chrono::Duration::seconds(OVERLAP_SECONDS)),
+                    dbs_core::iso_z(dbs_core::minus_secs(since, OVERLAP_SECONDS)),
                 ));
             }
         }

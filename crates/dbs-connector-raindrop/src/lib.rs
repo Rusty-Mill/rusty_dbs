@@ -595,12 +595,13 @@ impl Connector for RaindropConnector {
             self.config.page_size = v;
         }
         if let Some(v) = non_negative_i64_option(options, "overlap_seconds")? {
-            // fetch_collection later builds chrono::Duration::seconds(v),
-            // which panics past chrono's representable range (~9.2e15
-            // seconds) -- reject it here as a clean config error instead
-            // of letting a large-but-"valid" value crash the connector
-            // mid-run.
-            if chrono::TimeDelta::try_seconds(v).is_none() {
+            // An overlap that reaches back past the representable
+            // timestamp range is meaningless -- reject it here as a clean
+            // config error instead of silently clamping it.
+            if jiff::Timestamp::now()
+                .checked_sub(jiff::SignedDuration::from_secs(v))
+                .is_err()
+            {
                 return Err(ConnectorError::Config(format!(
                     "sources.<name>.overlap_seconds is too large to represent as a duration, got {v}"
                 )));
@@ -656,7 +657,7 @@ impl Connector for RaindropConnector {
         let stop_at = if full {
             None
         } else {
-            created_hw.map(|hw| hw - chrono::Duration::seconds(self.config.overlap_seconds))
+            created_hw.map(|hw| dbs_core::minus_secs(hw, self.config.overlap_seconds))
         };
         let poll_trash = self.config.poll_trash && ctx.mode == "incremental";
         let initial_cursor = cursor.clone();
@@ -723,8 +724,8 @@ impl Connector for RaindropConnector {
 struct CollectionState {
     cursor: serde_json::Map<String, serde_json::Value>,
     /// Incremental early-stop bound; `None` on a full/reconcile run.
-    stop_at: Option<chrono::DateTime<chrono::Utc>>,
-    max_created: Option<chrono::DateTime<chrono::Utc>>,
+    stop_at: Option<jiff::Timestamp>,
+    max_created: Option<jiff::Timestamp>,
     /// Every upstream id seen, collected on full/reconcile runs only.
     live_ids: Option<HashSet<String>>,
     page: u32,
@@ -1252,11 +1253,10 @@ mod tests {
     }
 
     #[test]
-    fn configure_rejects_an_overlap_seconds_too_large_for_chrono_to_represent() {
+    fn configure_rejects_an_overlap_seconds_too_large_to_represent() {
         let mut connector = RaindropConnector::new(RaindropConfig::default());
-        // Non-negative (passes the existing bound) but past chrono's
-        // representable seconds range -- must be a clean config error, not
-        // a panic when fetch_collection later builds a Duration from it.
+        // Non-negative (passes the existing bound) but past the
+        // representable timestamp range -- must be a clean config error.
         let options = HashMap::from([("overlap_seconds".to_string(), serde_json::json!(i64::MAX))]);
         let err = connector.configure(&options).unwrap_err();
         assert!(matches!(err, ConnectorError::Config(_)), "{err:?}");

@@ -176,19 +176,47 @@ pub const MIGRATIONS: &[(i64, &str)] = &[
 pub const SCHEMA_VERSION: i64 = MIGRATIONS[MIGRATIONS.len() - 1].0;
 
 fn applied_versions(conn: &Connection) -> rusqlite::Result<std::collections::HashSet<i64>> {
-    let exists: bool = conn
-        .query_row(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_migrations'",
-            [],
-            |_| Ok(true),
-        )
-        .unwrap_or(false);
+    let exists = match conn.query_row(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_migrations'",
+        [],
+        |_| Ok(true),
+    ) {
+        Ok(found) => found,
+        Err(rusqlite::Error::QueryReturnedNoRows) => false,
+        Err(e) => return Err(e),
+    };
     if !exists {
         return Ok(std::collections::HashSet::new());
     }
     let mut stmt = conn.prepare("SELECT version FROM schema_migrations")?;
     let rows = stmt.query_map([], |row| row.get::<_, i64>(0))?;
     rows.collect()
+}
+
+/// True when the database holds no user schema objects at all (a brand-new
+/// file), as opposed to an existing database that merely has no migration
+/// records.
+pub fn is_empty(conn: &Connection) -> Result<bool, DbsError> {
+    conn.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE substr(name, 1, 7) != 'sqlite_'",
+        [],
+        |r| r.get::<_, i64>(0),
+    )
+    .map(|n| n == 0)
+    .map_err(|e| DbsError::Storage(format!("failed to inspect database schema: {e}")))
+}
+
+/// Highest applied version (0 for a database with none) and the number of
+/// migrations still pending.
+pub fn pending(conn: &Connection) -> Result<(i64, usize), DbsError> {
+    let applied = applied_versions(conn)
+        .map_err(|e| DbsError::Storage(format!("failed to read applied migrations: {e}")))?;
+    let current = applied.iter().copied().max().unwrap_or(0);
+    let todo = MIGRATIONS
+        .iter()
+        .filter(|(v, _)| !applied.contains(v))
+        .count();
+    Ok((current, todo))
 }
 
 fn split_statements(sql: &str) -> Vec<&str> {
@@ -208,7 +236,7 @@ fn split_statements(sql: &str) -> Vec<&str> {
 pub fn migrate(conn: &mut Connection) -> Result<Vec<i64>, DbsError> {
     let mut newly = Vec::new();
     for &(version, sql) in MIGRATIONS {
-        let now = crate::timeutil::iso_z(chrono::Utc::now());
+        let now = crate::timeutil::iso_z(jiff::Timestamp::now());
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| {

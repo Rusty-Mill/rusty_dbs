@@ -4,13 +4,6 @@
 //! ledger record.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // test code
 
-use std::cell::RefCell;
-use std::collections::HashSet;
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-
-use chrono::{DateTime, Duration, NaiveDate, Utc};
 use dbs_connector_reddit::{AcquireOutput, Request};
 use dbs_core::{CancelToken, ConnectorError, ManagedHttpClient};
 use dbs_pipeline::fetch::NoCopies;
@@ -19,11 +12,17 @@ use dbs_pipeline::reddit_followed::{self, select_weekly, PER_SUBREDDIT};
 use dbs_pipeline::retention::{self, parse_cited, Promotion, RAW_TTL_DAYS};
 use dbs_pipeline::runner::{run, Batch};
 use dbs_pipeline::source::{Body, ItemKey};
+use jiff::{civil::Date, Timestamp};
 use serde_json::Value;
+use std::cell::RefCell;
+use std::collections::HashSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use url::Url;
 
-fn clipped() -> NaiveDate {
-    NaiveDate::from_ymd_opt(2026, 12, 4).expect("date")
+fn clipped() -> Date {
+    Date::new(2026, 12, 4).expect("date")
 }
 
 /// A listing child with its thread, from the R1 fixtures.
@@ -158,7 +157,7 @@ fn a_weekly_run_writes_top_notes_and_the_next_week_skips_them() {
     fs::remove_dir_all(&root).expect("cleanup");
 }
 
-fn done(key: &str, at: DateTime<Utc>) -> Entry {
+fn done(key: &str, at: Timestamp) -> Entry {
     Entry {
         key: key.parse().expect("key"),
         status: Status::Done,
@@ -181,7 +180,10 @@ fn followed_root(label: &str, notes: &[(&str, i64)]) -> (PathBuf, PathBuf) {
     fs::create_dir_all(root.join("reddit")).expect("dir");
     for (key, age) in notes {
         ledger
-            .record(&done(key, Utc::now() - Duration::days(*age)))
+            .record(&done(
+                key,
+                dbs_core::minus_secs(Timestamp::now(), *age * 86_400),
+            ))
             .expect("record");
         let id = key.trim_start_matches("reddit/");
         fs::write(root.join(format!("reddit/{id}.md")), "note").expect("note");
@@ -210,7 +212,7 @@ fn expiry_lists_first_then_deletes_only_unpromoted_old_followed_notes() {
     let cited = parse_cited("# from remind-me\nreddit/t3_cited-top\n\n").expect("cited");
 
     let (ledger, _) = Ledger::read_only(&ledger_path).expect("ledger");
-    let plan = retention::plan(&ledger, &cited, Utc::now());
+    let plan = retention::plan(&ledger, &cited, Timestamp::now());
     let mut listed: Vec<(String, Option<Promotion>)> =
         plan.iter().map(|v| (v.key.to_string(), v.kept)).collect();
     listed.sort_by(|a, b| a.0.cmp(&b.0));
@@ -249,7 +251,7 @@ fn expiry_lists_first_then_deletes_only_unpromoted_old_followed_notes() {
         ledger.is_settled(&key),
         "an expired thread is not fetched again"
     );
-    let again = retention::plan(&ledger, &cited, Utc::now());
+    let again = retention::plan(&ledger, &cited, Timestamp::now());
     assert!(again.iter().all(|v| v.key != key), "expired once");
     fs::remove_dir_all(&root).expect("cleanup");
 }
@@ -259,7 +261,7 @@ fn expiry_records_a_note_already_gone_and_refuses_a_bad_cited_list() {
     let (root, ledger_path) = followed_root("gone", &[("reddit/t3_gone-top", RAW_TTL_DAYS + 5)]);
     fs::remove_file(root.join("reddit/t3_gone-top.md")).expect("remove");
     let (mut ledger, _) = Ledger::open(&ledger_path).expect("ledger");
-    let plan = retention::plan(&ledger, &HashSet::new(), Utc::now());
+    let plan = retention::plan(&ledger, &HashSet::new(), Timestamp::now());
     let expired = retention::expire(&mut ledger, &root, &plan).expect("expire");
     assert_eq!((expired.deleted, expired.already_gone), (0, 1));
     let text = fs::read_to_string(&ledger_path).expect("ledger text");

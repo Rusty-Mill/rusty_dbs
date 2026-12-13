@@ -1,9 +1,8 @@
 //! Exporting stored items through an `Exporter` (`BackupService::export`) and the in-memory source it reads from.
+use jiff::Timestamp;
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::Path;
-
-use chrono::Utc;
 
 use super::BackupService;
 use crate::crypto::EncryptingWriter;
@@ -148,7 +147,7 @@ impl<'a> BackupService<'a> {
         );
         manifest.insert(
             "generated_at".to_string(),
-            serde_json::Value::String(iso_z(Utc::now())),
+            serde_json::Value::String(iso_z(Timestamp::now())),
         );
         manifest.insert(
             "db_schema_version".to_string(),

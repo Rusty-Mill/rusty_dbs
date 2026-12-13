@@ -1,6 +1,9 @@
 //! Page metadata, ported from url2obs's `MetadataExtractor`.
-
-use chrono::{DateTime, NaiveDate};
+use jiff::{
+    civil::{Date, DateTime},
+    tz::TimeZone,
+    Timestamp,
+};
 use scraper::{Html, Selector};
 
 /// Metadata read from a page's `<head>`. Empty strings mean "absent".
@@ -9,7 +12,7 @@ pub(crate) struct PageMeta {
     pub author: String,
     pub title: String,
     pub description: String,
-    pub published: Option<NaiveDate>,
+    pub published: Option<Date>,
     pub keywords: Vec<String>,
 }
 
@@ -42,7 +45,7 @@ fn author(doc: &Html) -> String {
     .unwrap_or_default()
 }
 
-fn published(doc: &Html) -> Option<NaiveDate> {
+fn published(doc: &Html) -> Option<Date> {
     let from_meta = DATE_PROPS.iter().find_map(|prop| {
         let by_property = meta_content(doc, &format!("meta[property=\"{prop}\"]"));
         let by_itemprop = meta_content(doc, &format!("meta[itemprop=\"{prop}\"]"));
@@ -63,15 +66,26 @@ fn keywords(doc: &Html) -> Vec<String> {
         .collect()
 }
 
+/// The calendar date of an RFC 3339 timestamp *as written* (an explicit
+/// offset is not converted to UTC first, so `2026-11-30T23:00:00+05:00`
+/// is the 30th). `Z` is UTC. Unparseable text returns `None`.
+pub fn rfc3339_date(text: &str) -> Option<Date> {
+    if let Ok(naive) = text.parse::<DateTime>() {
+        return Some(naive.date());
+    }
+    let ts = text.parse::<Timestamp>().ok()?;
+    Some(ts.to_zoned_datetime(TimeZone::UTC).date())
+}
+
 /// Accepts RFC 3339 timestamps and bare `YYYY-MM-DD` dates (also as the
 /// prefix of a looser timestamp). Anything else is treated as absent.
-pub(crate) fn parse_date(raw: &str) -> Option<NaiveDate> {
+pub(crate) fn parse_date(raw: &str) -> Option<Date> {
     let raw = raw.trim();
-    if let Ok(dt) = DateTime::parse_from_rfc3339(raw) {
-        return Some(dt.date_naive());
+    if let Some(date) = rfc3339_date(raw) {
+        return Some(date);
     }
     let prefix = raw.get(..10)?;
-    NaiveDate::parse_from_str(prefix, "%Y-%m-%d").ok()
+    Date::strptime("%Y-%m-%d", prefix).ok()
 }
 
 fn meta_content(doc: &Html, selector: &str) -> String {
@@ -112,6 +126,19 @@ mod tests {
     }
 
     #[test]
+    fn rfc3339_date_keeps_the_written_offset_date() {
+        assert_eq!(
+            rfc3339_date("2026-11-30T23:00:00+05:00"),
+            Date::new(2026, 11, 30).ok()
+        );
+        assert_eq!(
+            rfc3339_date("2026-11-30T23:00:00Z"),
+            Date::new(2026, 11, 30).ok()
+        );
+        assert_eq!(rfc3339_date("nope"), None);
+    }
+
+    #[test]
     fn reads_every_field() {
         let m = meta_of(
             r#"<title> A  Title </title>
@@ -123,7 +150,7 @@ mod tests {
         assert_eq!(m.title, "A Title");
         assert_eq!(m.author, "Ada");
         assert_eq!(m.description, "About it");
-        assert_eq!(m.published, NaiveDate::from_ymd_opt(2024, 3, 5));
+        assert_eq!(m.published, Date::new(2024, 3, 5).ok());
         assert_eq!(m.keywords, ["rust", "html", "clip"]);
     }
 
@@ -139,7 +166,7 @@ mod tests {
             r#"<head><meta property="article:published_time" content="soon"></head>
                <body><time datetime="2015-07-01">July</time></body>"#,
         );
-        assert_eq!(published(&doc), NaiveDate::from_ymd_opt(2015, 7, 1));
+        assert_eq!(published(&doc), Date::new(2015, 7, 1).ok());
     }
 
     #[test]

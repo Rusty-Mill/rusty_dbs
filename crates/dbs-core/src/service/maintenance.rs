@@ -1,8 +1,7 @@
 //! Restore, verify and maintain: bundle restore, integrity checks, revision pruning, vacuum and snapshots.
+use jiff::Timestamp;
 use std::collections::HashMap;
 use std::path::Path;
-
-use chrono::Utc;
 
 use super::{run_status_str, BackupService};
 use crate::crypto::{decrypt_file, is_encrypted, resolve_passphrase, DEFAULT_PASSPHRASE_ENV};
@@ -48,7 +47,7 @@ impl<'a> BackupService<'a> {
             let tmp_dir = std::env::temp_dir().join(format!(
                 "dbs-restore-{}-{}",
                 std::process::id(),
-                Utc::now().timestamp_nanos_opt().unwrap_or_default()
+                Timestamp::now().as_nanosecond()
             ));
             std::fs::create_dir_all(&tmp_dir)
                 .map_err(|e| DbsError::Storage(format!("failed to create temp dir: {e}")))?;

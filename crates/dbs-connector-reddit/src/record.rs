@@ -32,7 +32,7 @@ pub fn record_from_child(child: &Value, extracted_at: &str) -> Option<Value> {
     let created = d
         .get("created_utc")
         .and_then(|v| v.as_f64())
-        .and_then(|epoch| chrono::DateTime::<chrono::Utc>::from_timestamp(epoch as i64, 0))
+        .and_then(|epoch| jiff::Timestamp::from_second(epoch as i64).ok())
         .map(dbs_core::iso_z)
         .unwrap_or_default();
     let subreddit = d

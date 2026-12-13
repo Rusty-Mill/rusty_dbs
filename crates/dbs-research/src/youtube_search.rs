@@ -13,6 +13,7 @@
 //! `duration`, and `upload_date` all come back missing. Those fields are
 //! exactly what the recency filter and engagement ranking below need.
 
+use jiff::{civil::Date, tz::TimeZone, SignedDuration, Timestamp};
 use std::process::Command;
 
 use crate::models::{ResearchError, VideoMeta};
@@ -204,16 +205,15 @@ fn dedup_and_filter(videos: Vec<VideoMeta>, months: Option<u32>) -> Vec<VideoMet
     let Some(months) = months.filter(|m| *m > 0) else {
         return deduped;
     };
-    // chrono::Duration::days panics past its representable range (~1.07e11
-    // days) -- an attacker-influenceable months value (POST /api/research's
+    // Timestamp arithmetic fails past year 9999 -- an attacker-influenceable months value (POST /api/research's
     // months field, or the CLI's --months, neither bounded before reaching
     // here) can exceed that. A months value too large to represent as a
-    // duration has no meaningful recency cutoff anyway, so treat it the
+    // cutoff has no meaningful recency cutoff anyway, so treat it the
     // same as months=0: no filtering, not a crash.
-    let Some(window) = chrono::TimeDelta::try_days(i64::from(months) * 30) else {
+    let window = SignedDuration::from_hours(i64::from(months) * 30 * 24);
+    let Ok(cutoff) = Timestamp::now().checked_sub(window) else {
         return deduped;
     };
-    let cutoff = chrono::Utc::now() - window;
 
     deduped
         .into_iter()
@@ -225,10 +225,11 @@ fn dedup_and_filter(videos: Vec<VideoMeta>, months: Option<u32>) -> Vec<VideoMet
                 );
                 true
             }
-            Some(date) => match chrono::NaiveDate::parse_from_str(date, "%Y%m%d") {
+            Some(date) => match Date::strptime("%Y%m%d", date) {
                 Ok(d) => d
-                    .and_hms_opt(0, 0, 0)
-                    .is_some_and(|t| t.and_utc() >= cutoff),
+                    .at(0, 0, 0, 0)
+                    .to_zoned_datetime(TimeZone::UTC)
+                    .is_ok_and(|t| t.timestamp() >= cutoff),
                 Err(_) => {
                     eprintln!(
                         "research: {} ({:?}) has unparseable upload_date {date:?}; keeping anyway",
@@ -300,7 +301,7 @@ mod tests {
     #[test]
     fn search_videos_with_stats_using_parses_ndjson_and_dedups_across_queries() {
         let dir = temp_dir("dedup");
-        let today = chrono::Utc::now().format("%Y%m%d").to_string();
+        let today = Timestamp::now().strftime("%Y%m%d").to_string();
         let ndjson = format!(
             "{}\n{}",
             video_json("a", 100, 50, &today),
@@ -345,7 +346,7 @@ mod tests {
             ..blank_video("old")
         };
         let recent = VideoMeta {
-            upload_date: Some(chrono::Utc::now().format("%Y%m%d").to_string()),
+            upload_date: Some(Timestamp::now().strftime("%Y%m%d").to_string()),
             ..blank_video("recent")
         };
         let out = dedup_and_filter(vec![old, recent], Some(6));
@@ -371,9 +372,9 @@ mod tests {
     }
 
     #[test]
-    fn dedup_and_filter_does_not_panic_on_a_months_value_too_large_for_chrono() {
-        // months * 30 must not overflow chrono::Duration::days' representable
-        // range (~1.07e11 days) -- u32::MAX comfortably exceeds it. Must
+    fn dedup_and_filter_does_not_panic_on_a_months_value_too_large_to_represent() {
+        // months * 30 days must not underflow the representable timestamp
+        // range (year -9999) -- u32::MAX comfortably exceeds it. Must
         // return (unfiltered, same as months=0), never crash.
         let old = VideoMeta {
             upload_date: Some("20100101".to_string()),

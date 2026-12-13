@@ -14,7 +14,7 @@
 
 use std::fmt::{self, Write as _};
 
-use chrono::NaiveDate;
+use jiff::civil::Date;
 use url::Url;
 
 use crate::frontmatter::{cap_highlights, list, quote, scalar};
@@ -97,7 +97,7 @@ pub struct Video {
     pub title: String,
     pub channel: String,
     pub channel_id: String,
-    pub published: Option<NaiveDate>,
+    pub published: Option<Date>,
     pub duration_seconds: Option<u64>,
     /// The lists it was found in (`liked`, `watch-later`,
     /// `subscriptions`): one note per video, whatever the lists.
@@ -195,7 +195,7 @@ fn event_cue(event: &serde_json::Value) -> Option<Cue> {
 /// What a bookmark of a video adds to its note (#1677).
 #[derive(Debug, Clone, Copy)]
 pub struct Bookmark<'a> {
-    pub saved: Option<NaiveDate>,
+    pub saved: Option<Date>,
     pub tags: &'a [String],
     pub highlights: &'a [String],
 }
@@ -222,7 +222,7 @@ pub fn with_bookmark(mut note: Clipped, bookmark: Bookmark<'_>) -> Clipped {
 }
 
 /// Renders a video note. `clipped` is the run's date.
-pub fn render(video: &Video, transcript: &Transcript, clipped: NaiveDate) -> Clipped {
+pub fn render(video: &Video, transcript: &Transcript, clipped: Date) -> Clipped {
     let body = body(video, transcript);
     let content_hash = sha256_hex(&body);
     let quality = Quality::of_body(&body);
@@ -239,7 +239,7 @@ pub fn render(video: &Video, transcript: &Transcript, clipped: NaiveDate) -> Cli
 fn frontmatter(
     video: &Video,
     transcript: &Transcript,
-    clipped: NaiveDate,
+    clipped: Date,
     content_hash: &str,
     quality: Quality,
 ) -> String {
