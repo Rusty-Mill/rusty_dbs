@@ -964,6 +964,9 @@ pub fn zip_dir(dir: &Path, out: &Path) -> Result<(), String> {
 /// Total bytes an imported zip may expand to (guards against zip bombs).
 const MAX_UNPACKED_BYTES: u64 = 1024 * 1024 * 1024;
 
+/// Most entries (files and directories) an imported zip may hold.
+const MAX_ENTRIES: usize = 50_000;
+
 /// Extracts a zipped Playwright profile held in memory; see
 /// [`extract_session_zip_from`].
 pub fn extract_session_zip(data: &[u8], target_dir: &Path) -> Result<(), String> {
@@ -1059,6 +1062,9 @@ fn name_components(name: &str) -> Result<Vec<String>, String> {
 fn plan_import<R: std::io::Read + std::io::Seek>(
     archive: &mut zip::ZipArchive<R>,
 ) -> Result<Vec<Planned>, String> {
+    if archive.len() > MAX_ENTRIES {
+        return Err(format!("zip holds more than {MAX_ENTRIES} entries"));
+    }
     let mut entries = Vec::new();
     let mut total: u64 = 0;
     for index in 0..archive.len() {
@@ -1999,6 +2005,18 @@ mod tests {
         assert!(err.contains("symlink"), "{err}");
         assert!(!outside.join("Cookies").exists());
         assert!(!target.join("other").exists());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_zip_with_too_many_entries_is_rejected_before_anything_is_written() {
+        let dir = temp_dir("extract-many");
+        let target = dir.join("profile");
+        let names: Vec<String> = (0..=MAX_ENTRIES).map(|i| format!("f{i}")).collect();
+        let entries: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), &b""[..])).collect();
+        let err = extract_session_zip(&write_zip(&entries), &target).unwrap_err();
+        assert!(err.contains("entries"), "{err}");
+        assert!(!target.exists());
         std::fs::remove_dir_all(&dir).ok();
     }
 

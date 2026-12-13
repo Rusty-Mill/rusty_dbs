@@ -225,6 +225,15 @@ pub(crate) fn capture_target_path(
     if !spec.target_path.is_empty() {
         return Ok(PathBuf::from(&spec.target_path));
     }
+    // The name becomes one file name in `captures/`; a separator or dot-name
+    // would let a target (or its `.new`/`.old` staging siblings) land in or
+    // clobber another source's files.
+    if target.is_empty() || target.starts_with('.') || target.contains(['/', '\\', ':', '\0']) {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            format!("{target:?} cannot be used as a capture file name"),
+        ));
+    }
     let suffix = match spec.kind.as_str() {
         "browser_session" => "session",
         "browser_cookies" => "cookies.txt",

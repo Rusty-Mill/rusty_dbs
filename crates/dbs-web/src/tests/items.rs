@@ -272,6 +272,12 @@ fn a_capture_path_never_carries_the_windows_verbatim_prefix() {
         per_source: true,
         login_cookie: String::new(),
     };
+    for bad in ["a/b", "a\\b", "..", ".x", "", "c:d"] {
+        assert!(
+            crate::api::capture_target_path(&config, bad, &spec).is_err(),
+            "{bad:?} must be refused"
+        );
+    }
     let path = crate::api::capture_target_path(&config, "reddit", &spec).unwrap();
     let text = path.to_string_lossy();
     assert!(!text.starts_with(r"\\?\"), "{text}");
