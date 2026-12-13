@@ -104,3 +104,22 @@ fn empty_titles_never_match_each_other() {
     let books = vec![book("a", "1", "", None), book("b", "2", "", None)];
     assert!(cross_source_duplicates(&books).is_empty());
 }
+
+#[test]
+fn languages_and_numbers_keep_titles_distinct() {
+    let t = |title: &str| book(title, "1", title, None);
+    for (a, b) in [
+        ("Programming C", "Programming C++"),
+        ("Programming C#", "Programming C++"),
+        ("Programming C", "Programming C#"),
+        ("Mastering Bootstrap 4", "Mastering Bootstrap 5"),
+    ] {
+        assert_ne!(normalize_title(a), normalize_title(b), "{a} vs {b}");
+        assert!(
+            cross_source_duplicates(&[t(a), t(b)]).is_empty(),
+            "{a} vs {b}"
+        );
+    }
+    assert_eq!(normalize_title("Programming C++"), "programming cplusplus");
+    assert_eq!(normalize_title("Programming C#"), "programming csharp");
+}

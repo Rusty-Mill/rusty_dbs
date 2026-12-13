@@ -10,9 +10,12 @@
 //! [`FUZZY_THRESHOLD`]. A confirmed *different* ISBN on both sides vetoes
 //! the fuzzy tier only (not the exact-title tier, since editions of one
 //! title share a normalised form by design): that stops "Mastering Palo Alto
-//! Networks" matching "Mastering Bootstrap 4" on their shared prefix.
+//! Networks" matching "Mastering Bootstrap 4" on their shared prefix. The
+//! fuzzy tier also requires equal language/number words (`c++`, `4`), so
+//! "Programming C" never fuzzy-matches "Programming C++".
 
 mod title;
+use title::distinguishing_words;
 
 pub use title::normalize_title;
 
@@ -93,7 +96,7 @@ fn compare(a: &Keyed, b: &Keyed) -> Option<Reason> {
         return Some(Reason::ExactTitle);
     }
     let isbns_differ = matches!((&a.isbn, &b.isbn), (Some(x), Some(y)) if x != y);
-    if isbns_differ {
+    if isbns_differ || distinguishing_words(&a.title) != distinguishing_words(&b.title) {
         return None;
     }
     let score = strsim::jaro_winkler(&a.title, &b.title);

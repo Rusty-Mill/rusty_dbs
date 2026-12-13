@@ -3,12 +3,17 @@
 //! single-spaced alphanumeric words. Pragmatic string passes, not NLP: good
 //! enough to match "The Rust Programming Language, 2nd Edition (2023)" with
 //! "Rust Programming Language".
+//!
+//! `+` and `#` are spelled out (`c++` -> `cplusplus`, `c#` -> `csharp`) so
+//! "Programming C", "Programming C++" and "Programming C#" stay distinct.
 
 const PUBLISHERS: [&str; 5] = ["o'reilly", "packt", "manning", "apress", "no starch press"];
 
 /// See the module docs.
 pub fn normalize_title(title: &str) -> String {
-    let lower = strip_publisher_suffix(&title.to_lowercase()).to_string();
+    let lower = strip_publisher_suffix(&title.to_lowercase())
+        .replace('+', "plus")
+        .replace('#', "sharp");
     let words: Vec<String> = strip_parenthetical_years(&lower)
         .split(|c: char| !c.is_alphanumeric() && c != '_')
         .filter(|w| !w.is_empty())
@@ -84,4 +89,19 @@ fn strip_editions(words: &[String]) -> Vec<String> {
         }
     }
     out
+}
+
+/// Words that say which book a title is (a language such as `cplusplus`, or
+/// a number such as `4` in "Bootstrap 4"). Titles that differ in these are
+/// different books however alike the rest reads, so the fuzzy tier requires
+/// them to be equal.
+pub(crate) fn distinguishing_words(normalized: &str) -> Vec<&str> {
+    let mut v: Vec<&str> = normalized
+        .split(' ')
+        .filter(|w| {
+            w.bytes().any(|b| b.is_ascii_digit()) || w.ends_with("plus") || w.ends_with("sharp")
+        })
+        .collect();
+    v.sort_unstable();
+    v
 }
