@@ -987,8 +987,31 @@ pub fn extract_session_zip(data: &[u8], target_dir: &Path) -> Result<(), String>
     archive
         .extract_with_options(target_dir, options)
         .map_err(|e| format!("failed to extract zip: {e}"))?;
+    hoist_single_folder(target_dir)?;
     // Whatever modes the archive carried, the profile is owner-only.
     tighten_tree(target_dir)
+}
+
+/// A zip made by compressing the profile *folder* (rather than its contents)
+/// wraps everything in one top-level directory; move its children up so the
+/// profile layout (`Default/...`) sits at the root either way.
+fn hoist_single_folder(dir: &Path) -> Result<(), String> {
+    let err = |e: std::io::Error| format!("could not read {}: {e}", dir.display());
+    let mut entries = std::fs::read_dir(dir).map_err(err)?;
+    let (Some(only), None) = (entries.next(), entries.next()) else {
+        return Ok(());
+    };
+    let inner = only.map_err(err)?.path();
+    let is_dir = std::fs::symlink_metadata(&inner).map_err(err)?.is_dir();
+    if !is_dir || inner.file_name().is_some_and(|n| n == "Default") {
+        return Ok(());
+    }
+    for child in std::fs::read_dir(&inner).map_err(err)? {
+        let child = child.map_err(err)?.path();
+        let name = child.file_name().ok_or("bad entry name")?;
+        std::fs::rename(&child, dir.join(name)).map_err(err)?;
+    }
+    std::fs::remove_dir(&inner).map_err(err)
 }
 
 /// Read-only checks run before an import touches anything: the destination
@@ -1828,6 +1851,19 @@ mod tests {
         assert_eq!(
             std::fs::read(target.join("sub/dir/file.txt")).unwrap(),
             b"nested"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn extract_session_zip_hoists_a_single_wrapping_folder() {
+        let dir = temp_dir("extract-wrapped");
+        let target = dir.join("profile");
+        let data = write_zip(&[("reddit-session/Default/Network/Cookies", b"c")]);
+        extract_session_zip(&data, &target).unwrap();
+        assert_eq!(
+            std::fs::read(target.join("Default/Network/Cookies")).unwrap(),
+            b"c"
         );
         std::fs::remove_dir_all(&dir).ok();
     }

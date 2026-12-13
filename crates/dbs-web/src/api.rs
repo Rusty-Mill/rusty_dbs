@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::extract::{Multipart, Path, Query, RawQuery, State};
+use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, RawQuery, State};
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Json, Redirect, Response};
 use axum::routing::{delete, get, post};
@@ -110,6 +110,10 @@ use secrets::*;
 pub(crate) use setup::*;
 use sources::*;
 
+/// Upload cap for session imports. axum's 2 MiB default rejects any real
+/// Chromium profile zip (tens to hundreds of MB).
+const MAX_IMPORT_BYTES: usize = 512 * 1024 * 1024;
+
 pub(crate) fn router() -> Router<AppState> {
     let r = Router::new()
         .route("/api/meta", get(meta))
@@ -131,7 +135,10 @@ pub(crate) fn router() -> Router<AppState> {
         .route("/api/sources/:name/tags", get(source_tags))
         .route("/api/secrets", get(secrets).post(set_secret))
         .route("/api/secrets/:name", delete(delete_secret))
-        .route("/api/secrets/:name/import", post(import_secret))
+        .route(
+            "/api/secrets/:name/import",
+            post(import_secret).layer(DefaultBodyLimit::max(MAX_IMPORT_BYTES)),
+        )
         .route("/api/backup", post(start_backup))
         .route("/api/backup/current", get(current_backup))
         .route("/api/backup/:id/cancel", post(cancel_backup))
@@ -140,8 +147,14 @@ pub(crate) fn router() -> Router<AppState> {
         .route("/api/sources/:name/capture", post(capture_source))
         .route("/api/capture/view", get(capture_view))
         .route("/api/capture/input", post(capture_input))
-        .route("/api/connectors/:type/import", post(import_connector))
-        .route("/api/sources/:name/import", post(import_source))
+        .route(
+            "/api/connectors/:type/import",
+            post(import_connector).layer(DefaultBodyLimit::max(MAX_IMPORT_BYTES)),
+        )
+        .route(
+            "/api/sources/:name/import",
+            post(import_source).layer(DefaultBodyLimit::max(MAX_IMPORT_BYTES)),
+        )
         .route("/api/export", get(export_download))
         .route("/api/export/profiles", get(export_profiles))
         .route("/api/export-notes", post(export_notes_route));
