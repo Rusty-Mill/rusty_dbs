@@ -216,7 +216,7 @@ pub(super) async fn import_secret(
             format!("{name:?} is not a session key (*_SESSION_DIR or *_COOKIES_FILE)"),
         )
     })?;
-    let data = read_upload(multipart).await?;
+    let (data, _permit) = read_upload(multipart).await?;
     let config = state.config.current();
     tokio::task::spawn_blocking(move || -> Result<Value, ApiError> {
         let (allowed, ..) = allowed_secret_keys(&config)?;

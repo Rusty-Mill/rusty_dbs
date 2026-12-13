@@ -368,20 +368,29 @@ pub(super) fn install_capture(
     Ok(())
 }
 
-/// Reads the single `file` field of an upload.
-pub(super) async fn read_upload(mut multipart: Multipart) -> Result<Vec<u8>, ApiError> {
+/// Only one import upload is buffered at a time, so memory stays bounded by
+/// [`MAX_IMPORT_BYTES`] however many requests arrive.
+static UPLOAD_SLOT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+
+/// Reads the single `file` field of an upload. The returned permit must be
+/// held while the bytes are in use.
+pub(super) async fn read_upload(
+    mut multipart: Multipart,
+) -> Result<(axum::body::Bytes, tokio::sync::SemaphorePermit<'static>), ApiError> {
     let bad = |e: String| ApiError(StatusCode::BAD_REQUEST, e);
+    // Queue (without reading the body) until the previous upload is done.
+    let permit = UPLOAD_SLOT
+        .acquire()
+        .await
+        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     while let Some(field) = multipart
         .next_field()
         .await
         .map_err(|e| bad(e.to_string()))?
     {
         if field.name() == Some("file") {
-            return Ok(field
-                .bytes()
-                .await
-                .map_err(|e| bad(e.to_string()))?
-                .to_vec());
+            let bytes = field.bytes().await.map_err(|e| bad(e.to_string()))?;
+            return Ok((bytes, permit));
         }
     }
     Err(bad("no \"file\" field in the upload".to_string()))
@@ -405,7 +414,7 @@ pub(super) async fn import_capture(
     multipart: Multipart,
 ) -> Result<Json<Value>, ApiError> {
     require_setup_enabled(state)?;
-    let data = read_upload(multipart).await?;
+    let (data, _permit) = read_upload(multipart).await?;
 
     let config = state.config.current();
     let result = tokio::task::spawn_blocking(move || -> Result<Value, ApiError> {

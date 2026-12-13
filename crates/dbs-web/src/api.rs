@@ -111,8 +111,8 @@ pub(crate) use setup::*;
 use sources::*;
 
 /// Upload cap for session imports. axum's 2 MiB default rejects any real
-/// Chromium profile zip (tens to hundreds of MB).
-const MAX_IMPORT_BYTES: usize = 512 * 1024 * 1024;
+/// Chromium profile zip (tens of MB); one upload is buffered at a time.
+const MAX_IMPORT_BYTES: usize = 256 * 1024 * 1024;
 
 pub(crate) fn router() -> Router<AppState> {
     let r = Router::new()

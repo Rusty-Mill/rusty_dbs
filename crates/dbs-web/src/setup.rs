@@ -980,38 +980,62 @@ pub fn extract_session_zip(data: &[u8], target_dir: &Path) -> Result<(), String>
     validated?;
 
     restrict_strict(target_dir, 0o700)?;
+    let strip = wrapper_folder(&mut archive);
     // Playwright profiles hold no symlinks: drop them rather than trust
     // their targets.
-    let options = zip::read::ExtractOptions::default()
-        .symlink_action(zip::read::SymlinkExtractAction::NoExtract);
-    archive
-        .extract_with_options(target_dir, options)
-        .map_err(|e| format!("failed to extract zip: {e}"))?;
-    hoist_single_folder(target_dir)?;
+    let mut budget = MAX_UNPACKED_BYTES;
+    for i in 0..archive.len() {
+        let mut entry = archive
+            .by_index(i)
+            .map_err(|e| format!("could not read zip entry {i}: {e}"))?;
+        if entry.unix_mode().is_some_and(|m| m & 0o170000 == 0o120000) {
+            continue;
+        }
+        let name = entry.name().map_err(|e| e.to_string())?.into_owned();
+        let rel = name
+            .strip_prefix(strip.as_deref().unwrap_or(""))
+            .unwrap_or(&name);
+        if rel.is_empty() {
+            continue;
+        }
+        let dest = target_dir.join(rel);
+        if entry.is_dir() {
+            std::fs::create_dir_all(&dest).map_err(|e| format!("failed to extract zip: {e}"))?;
+            continue;
+        }
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("failed to extract zip: {e}"))?;
+        }
+        let mut out =
+            std::fs::File::create(&dest).map_err(|e| format!("failed to extract zip: {e}"))?;
+        let copied = std::io::copy(&mut std::io::Read::take(&mut entry, budget + 1), &mut out)
+            .map_err(|e| format!("failed to extract zip: {e}"))?;
+        budget = budget
+            .checked_sub(copied)
+            .ok_or("zip expands beyond the allowed size")?;
+    }
     // Whatever modes the archive carried, the profile is owner-only.
     tighten_tree(target_dir)
 }
 
-/// A zip made by compressing the profile *folder* (rather than its contents)
-/// wraps everything in one top-level directory; move its children up so the
-/// profile layout (`Default/...`) sits at the root either way.
-fn hoist_single_folder(dir: &Path) -> Result<(), String> {
-    let err = |e: std::io::Error| format!("could not read {}: {e}", dir.display());
-    let mut entries = std::fs::read_dir(dir).map_err(err)?;
-    let (Some(only), None) = (entries.next(), entries.next()) else {
-        return Ok(());
-    };
-    let inner = only.map_err(err)?.path();
-    let is_dir = std::fs::symlink_metadata(&inner).map_err(err)?.is_dir();
-    if !is_dir || inner.file_name().is_some_and(|n| n == "Default") {
-        return Ok(());
+/// Total bytes an imported zip may expand to (guards against zip bombs).
+const MAX_UNPACKED_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+/// The `<folder>/` prefix when every entry sits under one top-level folder
+/// that isn't itself a profile's `Default` (a zip made by compressing the
+/// profile *folder* rather than its contents). Decided from the archive alone,
+/// so an existing destination never changes the answer.
+fn wrapper_folder(archive: &mut zip::ZipArchive<std::io::Cursor<&[u8]>>) -> Option<String> {
+    let mut top: Option<String> = None;
+    for i in 0..archive.len() {
+        let name = archive.by_index(i).ok()?.name().ok()?.into_owned();
+        let (first, _) = name.split_once('/')?;
+        match &top {
+            Some(t) if t != first => return None,
+            _ => top = Some(first.to_string()),
+        }
     }
-    for child in std::fs::read_dir(&inner).map_err(err)? {
-        let child = child.map_err(err)?.path();
-        let name = child.file_name().ok_or("bad entry name")?;
-        std::fs::rename(&child, dir.join(name)).map_err(err)?;
-    }
-    std::fs::remove_dir(&inner).map_err(err)
+    top.filter(|t| t != "Default").map(|t| format!("{t}/"))
 }
 
 /// Read-only checks run before an import touches anything: the destination
@@ -1865,6 +1889,19 @@ mod tests {
             std::fs::read(target.join("Default/Network/Cookies")).unwrap(),
             b"c"
         );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_wrapped_zip_hoists_even_over_an_existing_default() {
+        let dir = temp_dir("extract-wrapped-existing");
+        let target = dir.join("profile");
+        std::fs::create_dir_all(target.join("Default")).unwrap();
+        std::fs::write(target.join("Default/old"), b"old").unwrap();
+        let data = write_zip(&[("p/Default/new", b"new")]);
+        extract_session_zip(&data, &target).unwrap();
+        assert_eq!(std::fs::read(target.join("Default/new")).unwrap(), b"new");
+        assert!(!target.join("p").exists());
         std::fs::remove_dir_all(&dir).ok();
     }
 
