@@ -323,6 +323,17 @@ enum Command {
         #[arg(long = "json")]
         json_out: bool,
     },
+    /// Merge another dbs database file (any schema version) into this one.
+    ImportDb {
+        /// The old `.db`/`.sqlite3` file; opened read-only, never modified.
+        path: PathBuf,
+        /// Report what would be added/skipped; write nothing.
+        #[arg(long = "dry-run")]
+        dry_run: bool,
+        /// Machine-readable output.
+        #[arg(long = "json")]
+        json_out: bool,
+    },
     /// Decrypt a `dbs export --encrypt`-produced bundle.
     Decrypt {
         /// A file written by `dbs export --encrypt`.
@@ -621,6 +632,11 @@ fn main() {
             dry_run,
             json_out,
         } => cmd_restore(&cli.config, &path, dry_run, json_out),
+        Command::ImportDb {
+            path,
+            dry_run,
+            json_out,
+        } => cmd_import_db(&cli.config, &path, dry_run, json_out),
         Command::Doctor { json_out } => cmd_doctor(&cli.config, json_out),
         Command::UpdateYtdlp { dry_run } => cmd_update_ytdlp(dry_run),
         Command::Maintain {

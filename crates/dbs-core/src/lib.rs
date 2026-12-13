@@ -17,6 +17,7 @@ pub mod export;
 pub mod export_profile;
 pub mod hashing;
 pub mod http;
+pub mod import_db;
 pub mod models;
 pub mod netns;
 pub mod notes_export;
@@ -56,6 +57,7 @@ pub use export_profile::{
 };
 pub use hashing::{canonical_json, content_hash};
 pub use http::{HttpError, ManagedHttpClient};
+pub use import_db::{check_source as check_import_source, ImportReport};
 pub use models::{
     BackupItem, Checkpoint, ConnectorInfo, Cursor, DoctorCheck, FetchEvent, MaintenanceReport,
     MediaRef, ProgressEvent, ProgressPhase, ReconcileMarker, RestoreReport, RunResult, RunStatus,

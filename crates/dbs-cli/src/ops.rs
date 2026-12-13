@@ -73,6 +73,53 @@ pub(super) fn cmd_verify(
 /// (`dbs export --format archive`) or a raw-payload .ndjson export
 /// back into the database via `BackupService::restore`. Idempotent —
 /// re-restoring the same bundle classifies every row as unchanged.
+/// `dbs import-db <old.db>`: merge an older dbs database into the live one.
+pub(super) fn cmd_import_db(config_path: &Path, path: &Path, dry_run: bool, json_out: bool) -> i32 {
+    // Validate the input before the live database is opened (or created).
+    if let Err(e) = dbs_core::check_import_source(path) {
+        return report_config_error(&e);
+    }
+    let cfg = match load_config(config_path) {
+        Ok(cfg) => cfg,
+        Err(e) => return report_config_error(&e),
+    };
+    let mut storage = match SqliteStorage::open(&cfg.database_location()) {
+        Ok(s) => s,
+        Err(e) => return report_config_error(&e),
+    };
+    let r = match storage.import_db(path, dry_run) {
+        Ok(r) => r,
+        Err(e) => return report_config_error(&e),
+    };
+    if json_out {
+        return match serde_json::to_string_pretty(&r) {
+            Ok(s) => {
+                println!("{s}");
+                0
+            }
+            Err(e) => {
+                eprintln!("failed to encode import report as JSON: {e}");
+                CONFIG_ERROR_EXIT_CODE
+            }
+        };
+    }
+    let verb = if r.dry_run { "Would add" } else { "Added" };
+    println!(
+        "{verb}: {} source(s), {} run(s), {} item(s), {} revision(s), {} media \
+         (skipped as already present: {} source(s), {} run(s), {} item(s)); source schema v{}.",
+        r.sources_added,
+        r.runs_added,
+        r.items_added,
+        r.revisions_added,
+        r.media_added,
+        r.sources_skipped,
+        r.runs_skipped,
+        r.items_skipped,
+        r.source_schema_version
+    );
+    0
+}
+
 pub(super) fn cmd_restore(config_path: &Path, path: &Path, dry_run: bool, json_out: bool) -> i32 {
     let cfg = match load_config(config_path) {
         Ok(cfg) => cfg,
