@@ -18,7 +18,7 @@
 
 use std::fmt::Write as _;
 
-use chrono::NaiveDate;
+use jiff::civil::Date;
 
 use crate::frontmatter::{list, quote, scalar};
 use crate::{sha256_hex, Clipped, Quality, Url};
@@ -40,7 +40,7 @@ pub struct Post {
     pub author: String,
     pub title: String,
     pub score: i64,
-    pub created: Option<NaiveDate>,
+    pub created: Option<Date>,
     pub permalink: Url,
     /// Where a link post points; `None` for a self post.
     pub link: Option<Url>,
@@ -56,7 +56,7 @@ pub struct Comment {
     pub id: String,
     pub author: String,
     pub score: i64,
-    pub created: Option<NaiveDate>,
+    pub created: Option<Date>,
     /// Reddit markdown.
     pub body: String,
     pub replies: Vec<Comment>,
@@ -94,7 +94,7 @@ impl Thread {
 }
 
 /// Renders `thread` as a note clipped on `clipped`.
-pub fn render(thread: &Thread, clipped: NaiveDate) -> Clipped {
+pub fn render(thread: &Thread, clipped: Date) -> Clipped {
     let body = body(thread);
     let content_hash = sha256_hex(&body);
     let quality = Quality::of_body(&body);
@@ -121,7 +121,7 @@ fn title(thread: &Thread) -> String {
 fn frontmatter(
     thread: &Thread,
     title: &str,
-    clipped: NaiveDate,
+    clipped: Date,
     content_hash: &str,
     quality: Quality,
 ) -> String {
@@ -258,7 +258,7 @@ fn points(score: i64) -> String {
     format!("{score} points")
 }
 
-fn date(day: Option<NaiveDate>) -> String {
+fn date(day: Option<Date>) -> String {
     day.map(|d| d.to_string()).unwrap_or_default()
 }
 
@@ -298,7 +298,7 @@ mod tests {
             author: "op".to_string(),
             title: "A \"quoted\" title".to_string(),
             score: 1,
-            created: NaiveDate::from_ymd_opt(2026, 11, 30),
+            created: Date::new(2026, 11, 30).ok(),
             permalink: Url::parse("https://www.reddit.com/r/rust/comments/p/x/").expect("url"),
             link: None,
             flair: String::new(),
@@ -337,7 +337,7 @@ mod tests {
             post: post(),
             focus: Focus::Post { comments },
         };
-        let note = render(&thread, NaiveDate::from_ymd_opt(2026, 12, 2).expect("date"));
+        let note = render(&thread, Date::new(2026, 12, 2).expect("date"));
         assert_eq!(note.body.matches("\n### ").count(), TOP_COMMENTS);
         assert_eq!(
             note.body.matches("#### ↳").count(),

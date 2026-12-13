@@ -55,6 +55,7 @@ mod frontmatter;
 mod key;
 mod markdown;
 mod metadata;
+pub use metadata::rfc3339_date;
 mod patterns;
 pub mod reddit;
 mod score;
@@ -63,7 +64,7 @@ pub mod youtube;
 
 use std::fmt;
 
-use chrono::NaiveDate;
+use jiff::civil::Date;
 use sha2::{Digest, Sha256};
 
 pub use annotate::annotate;
@@ -107,14 +108,14 @@ pub struct SourceMeta {
     /// The bookmarked URL: the base for relative links, and `source:`.
     pub source: Url,
     /// The clip date (`clipped:`), passed in so clipping stays pure.
-    pub clipped: NaiveDate,
+    pub clipped: Date,
     /// How the HTML was fetched.
     pub fetch_path: FetchPath,
     /// The saved item this page is for, if any: `source_kind` and
     /// `source_id` in the frontmatter, and `raindrop_id` for Raindrop.
     pub key: Option<ItemKey>,
     /// When the bookmark was saved.
-    pub saved: Option<NaiveDate>,
+    pub saved: Option<Date>,
     /// The bookmark's own title, used when the page has no `<title>`.
     pub title: Option<String>,
     /// The bookmark's tags; page keywords are appended after them.
@@ -235,7 +236,7 @@ pub fn clip(html: &str, meta: &SourceMeta) -> Result<Clipped, ClipError> {
 /// A page cannot be published after it was bookmarked or clipped. A
 /// later date is the page's "today" (a daily feed, a live clock), so it
 /// is dropped rather than recorded as when the page was published.
-fn plausible_published(published: Option<NaiveDate>, meta: &SourceMeta) -> Option<NaiveDate> {
+fn plausible_published(published: Option<Date>, meta: &SourceMeta) -> Option<Date> {
     let latest = meta
         .saved
         .map_or(meta.clipped, |saved| saved.min(meta.clipped));
@@ -284,8 +285,8 @@ mod tests {
 
     #[test]
     fn published_after_the_bookmark_or_clip_is_dropped() {
-        let day = |d: u32| NaiveDate::from_ymd_opt(2026, 11, d);
-        let meta = |saved: Option<NaiveDate>| SourceMeta {
+        let day = |d: i8| Date::new(2026, 11, d).ok();
+        let meta = |saved: Option<Date>| SourceMeta {
             source: Url::parse("https://example.com/").expect("url"),
             clipped: day(30).expect("date"),
             fetch_path: FetchPath::Live,

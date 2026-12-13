@@ -82,5 +82,5 @@ pub use storage::sqlite::open_connection;
 pub use storage::sqlite_storage::SqliteStorage;
 pub use storage::{BatchResult, ExportQuery, ItemRow, PreparedItem, SourceRecord, Storage};
 pub use templates::{write_scaffolding, ScaffoldResult, CONFIG_TEMPLATE, ENV_TEMPLATE};
-pub use timeutil::{iso_z, parse_iso};
+pub use timeutil::{elapsed_ms, iso_z, minus_secs, parse_iso, parse_ymd};
 pub use versioning::{is_api_compatible, CURRENT_API_VERSION};

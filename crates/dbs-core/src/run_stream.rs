@@ -70,13 +70,12 @@
 //! `ConnectorRegistry::from_resolved([])` now appears only in this
 //! crate's own unit tests, not in any real code path.
 
+use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-
-use chrono::{DateTime, Utc};
-use serde::{Deserialize, Serialize};
 
 use crate::cancel::CancelToken;
 use crate::config::{parse_env_file, Config};
@@ -95,7 +94,7 @@ pub struct WireRunContext {
     pub source_id: i64,
     pub source_name: String,
     pub cursor: Option<Cursor>,
-    pub since: Option<DateTime<Utc>>,
+    pub since: Option<Timestamp>,
     /// Resolved values for exactly the keys this connector declared in
     /// its handshake's `secret_keys` — never more. A key present in the
     /// environment but not declared isn't in this map at all.
@@ -634,7 +633,7 @@ impl ConnectorRunner for SubprocessRunner<'_> {
         source_name: &str,
         mode: &str,
         cursor: Option<&Cursor>,
-        since: Option<DateTime<Utc>>,
+        since: Option<Timestamp>,
         limit: Option<u32>,
         cancel: Option<&CancelToken>,
     ) -> Result<ConnectorRunOutcome, DbsError> {
@@ -663,7 +662,7 @@ impl ConnectorRunner for SubprocessRunner<'_> {
         source_name: &str,
         mode: &str,
         cursor: Option<&Cursor>,
-        since: Option<DateTime<Utc>>,
+        since: Option<Timestamp>,
         limit: Option<u32>,
         cancel: Option<&CancelToken>,
         progress: Option<&dyn ProgressSink>,

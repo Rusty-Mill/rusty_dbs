@@ -10,9 +10,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use chrono::NaiveDate;
 use dbs_clip::youtube::{CaptionKind, Chapter, Video, VideoId};
 use dbs_connector_support::{run_with_watchdog, spawn_retrying_busy};
+use jiff::civil::Date;
 use serde_json::Value;
 
 /// How yt-dlp reaches the logged-in session.
@@ -228,7 +228,7 @@ pub fn video_from_info(info: &Value, lists: Vec<String>) -> Option<Video> {
         channel_id: str_field("channel_id"),
         published: meta
             .upload_date
-            .and_then(|d| NaiveDate::parse_from_str(&d, "%Y%m%d").ok()),
+            .and_then(|d| Date::strptime("%Y%m%d", &d).ok()),
         duration_seconds: meta.duration_seconds.and_then(|d| u64::try_from(d).ok()),
         lists,
         chapters: chapters(info),
@@ -329,7 +329,7 @@ mod tests {
         });
         let video = video_from_info(&info, vec!["liked".to_string()]).expect("video");
         assert_eq!(video.id.as_str(), "dQw4w9WgXcQ");
-        assert_eq!(video.published, NaiveDate::from_ymd_opt(2026, 11, 20));
+        assert_eq!(video.published, Date::new(2026, 11, 20).ok());
         assert_eq!(video.duration_seconds, Some(754));
         assert_eq!(video.channel_id, "UCabcdefghijklmnopqrstuv");
         let chapters: Vec<(u64, &str)> = video

@@ -306,7 +306,7 @@ impl YouTubeConnector {
     ) {
         match self.dump_list(&label, source_url, playlist_end, cookiefile) {
             Ok((title, entries)) => {
-                let captured_at = dbs_core::iso_z(chrono::Utc::now());
+                let captured_at = dbs_core::iso_z(jiff::Timestamp::now());
                 let last = entries.len().saturating_sub(1);
                 for (i, e) in entries.iter().enumerate() {
                     let rec =

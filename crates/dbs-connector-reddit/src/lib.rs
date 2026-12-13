@@ -504,7 +504,7 @@ impl RedditConnector {
         Ok(ChildrenState {
             acquired,
             next: 0,
-            extracted_at: dbs_core::iso_z(chrono::Utc::now()),
+            extracted_at: dbs_core::iso_z(jiff::Timestamp::now()),
             live_ids: HashSet::new(),
             seen: 0,
         })

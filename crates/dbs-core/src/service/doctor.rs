@@ -1,7 +1,6 @@
 //! Environment and configuration health checks (`BackupService::doctor`), including the VPN namespace check.
+use jiff::Timestamp;
 use std::collections::HashMap;
-
-use chrono::Utc;
 
 use super::schedule::schedule_slack;
 use super::BackupService;
@@ -164,7 +163,7 @@ impl<'a> BackupService<'a> {
                 if let Some(last_ok) = last_ok {
                     let schedule = sc.schedule.clone().unwrap_or_else(|| "daily".to_string());
                     let slack = schedule_slack(&schedule);
-                    if Utc::now() - last_ok > slack + slack {
+                    if Timestamp::now() - last_ok > slack + slack {
                         checks.push(DoctorCheck {
                             name: format!("source.{name}.staleness"),
                             status: "warn".to_string(),

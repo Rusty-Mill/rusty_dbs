@@ -44,14 +44,13 @@
 //!   dependency added for a row type already documented as "kept loose
 //!   on purpose" (#11).
 
-use std::collections::{HashMap, HashSet};
-use std::path::Path;
-
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
 
 use crate::errors::DbsError;
 use crate::models::{Cursor, MediaRef};
@@ -117,7 +116,7 @@ impl SqliteStorage {
     }
 
     fn now(&self) -> String {
-        iso_z(Utc::now())
+        iso_z(Timestamp::now())
     }
 
     /// Creates/refreshes the FTS5 index over `items(title, body)`.
@@ -575,10 +574,7 @@ impl Storage for SqliteStorage {
         )
     }
 
-    fn load_cursor(
-        &self,
-        source_id: i64,
-    ) -> Result<(Option<Cursor>, Option<DateTime<Utc>>), DbsError> {
+    fn load_cursor(&self, source_id: i64) -> Result<(Option<Cursor>, Option<Timestamp>), DbsError> {
         let row: Option<(Option<String>, Option<String>)> = self
             .conn
             .query_row(
@@ -1098,7 +1094,7 @@ impl SqliteStorage {
         ) else {
             return Ok(None);
         };
-        Ok(Some((finished - started).num_milliseconds().max(0)))
+        Ok(Some(crate::timeutil::elapsed_ms(started, finished)))
     }
 
     /// Looks up existing `items` rows for a batch of external ids, chunked

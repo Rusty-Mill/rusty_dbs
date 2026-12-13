@@ -5,11 +5,11 @@
 //! The fixtures keep yt-dlp's json3 shape (window events, `aAppend`
 //! line breaks, word segments with offsets), cut down by hand.
 
-use chrono::NaiveDate;
 use dbs_clip::youtube::{
     parse_json3, render, CaptionKind, Captions, Chapter, Transcript, Video, VideoId,
 };
 use dbs_clip::Quality;
+use jiff::civil::Date;
 
 fn fixture(name: &str) -> String {
     let path = format!(
@@ -25,7 +25,7 @@ fn video(chapters: Vec<Chapter>) -> Video {
         title: "Cron: still winning".to_string(),
         channel: "Ops \"Talks\"".to_string(),
         channel_id: "UCabcdefghijklmnopqrstuv".to_string(),
-        published: NaiveDate::from_ymd_opt(2026, 11, 20),
+        published: Date::new(2026, 11, 20).ok(),
         duration_seconds: Some(3730),
         lists: vec!["liked".to_string(), "watch-later".to_string()],
         chapters,
@@ -33,8 +33,8 @@ fn video(chapters: Vec<Chapter>) -> Video {
     }
 }
 
-fn clipped() -> NaiveDate {
-    NaiveDate::from_ymd_opt(2026, 12, 2).expect("date")
+fn clipped() -> Date {
+    Date::new(2026, 12, 2).expect("date")
 }
 
 fn captions(kind: CaptionKind, file: &str) -> Transcript {

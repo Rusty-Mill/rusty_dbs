@@ -9,7 +9,7 @@ repository.workspace = true
 description = "Pocket Casts connector for rusty_dbs, mirroring dbs.connectors.pocketcasts in baileyrd/Daily-Backup-System"
 
 [dependencies]
-chrono = { version = "0.4", features = ["serde"] }
+jiff = { version = "1", default-features = false, features = ["std"] }
 dbs-connector-support = { path = "../dbs-connector-support" }
 dbs-core = { path = "../dbs-core" }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }

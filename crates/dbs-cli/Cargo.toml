@@ -19,7 +19,7 @@ research = ["dep:dbs-research", "dbs-web/research"]
 extras = ["research"]
 
 [dependencies]
-chrono = "0.4"
+jiff = { version = "1", default-features = false, features = ["std"] }
 clap = { version = "4", features = ["derive", "env"] }
 ctrlc = "3"
 dbs-books = { path = "../dbs-books" }

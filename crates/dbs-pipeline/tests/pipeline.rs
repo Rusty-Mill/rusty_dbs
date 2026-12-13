@@ -7,13 +7,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use chrono::NaiveDate;
 use dbs_clip::Clipped;
 use dbs_core::{CancelToken, ManagedHttpClient};
 use dbs_pipeline::fetch::CopyStore;
 use dbs_pipeline::ledger::{Entry, Ledger, Status};
 use dbs_pipeline::runner::{run, Batch, Summary};
 use dbs_pipeline::source::{Body, Item, ItemKey, Link, RaindropApi, Source};
+use jiff::civil::Date;
 use mockito::{Matcher, Server, ServerGuard};
 use url::Url;
 
@@ -79,7 +79,7 @@ fn bookmark(id: u64, link: &str) -> Item {
 fn item(key: ItemKey, link: &str) -> Item {
     Item {
         key,
-        saved: NaiveDate::from_ymd_opt(2026, 11, 1),
+        saved: Date::new(2026, 11, 1).ok(),
         tags: vec!["ops".to_string()],
         highlights: vec![],
         body: Body::Link(Link {
@@ -96,7 +96,7 @@ fn key(text: &str) -> ItemKey {
 fn batch(dir: &Dir, wayback: &str, concurrency: usize) -> Batch {
     Batch {
         out_dir: dir.0.join("notes"),
-        clipped: NaiveDate::from_ymd_opt(2026, 11, 24).expect("date"),
+        clipped: Date::new(2026, 11, 24).expect("date"),
         concurrency,
         wayback_base: Url::parse(wayback).expect("wayback url"),
         x_oembed_base: Url::parse(wayback).expect("oembed url"),

@@ -141,7 +141,7 @@ pub(super) async fn export_download(
         let tmp_path = std::env::temp_dir().join(format!(
             "dbs-web-export-{}-{}{ext_for_job}",
             std::process::id(),
-            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default(),
+            jiff::Timestamp::now().as_nanosecond(),
         ));
         service.export(&query, &format, &tmp_path, None)?;
         let data = std::fs::read(&tmp_path)

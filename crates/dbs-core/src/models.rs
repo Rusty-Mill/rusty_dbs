@@ -24,12 +24,11 @@
 //!   in a single transaction — what makes partial-failure forward progress
 //!   safe.
 
-use std::collections::HashSet;
-use std::fmt;
-
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::HashSet;
+use std::fmt;
 
 use crate::capabilities::{AuthCapture, Capabilities, ItemKind};
 
@@ -102,9 +101,9 @@ pub struct BackupItem {
     #[serde(default)]
     pub tags: Vec<String>,
     #[serde(default)]
-    pub created_at: Option<DateTime<Utc>>,
+    pub created_at: Option<Timestamp>,
     #[serde(default)]
-    pub updated_at: Option<DateTime<Utc>>,
+    pub updated_at: Option<Timestamp>,
     #[serde(default)]
     pub deleted: bool,
     #[serde(default)]
@@ -202,6 +201,10 @@ impl ReconcileMarker {
 /// The unified yield type of a connector's fetch stream.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind")]
+// `Item` dominates by design: it is the common case and boxing it would
+// touch every connector for no gain (the two `Timestamp`s in `BackupItem`
+// are 4 bytes wider than chrono's, which tipped the lint).
+#[allow(clippy::large_enum_variant)]
 pub enum FetchEvent {
     Item(BackupItem),
     Checkpoint(Checkpoint),
@@ -233,8 +236,8 @@ pub enum RunStatus {
 pub struct RunResult {
     pub source: String,
     pub status: RunStatus,
-    pub started_at: DateTime<Utc>,
-    pub finished_at: DateTime<Utc>,
+    pub started_at: Timestamp,
+    pub finished_at: Timestamp,
     #[serde(default = "RunResult::default_mode")]
     pub mode: String,
     #[serde(default)]
@@ -272,19 +275,13 @@ impl RunResult {
 
     /// Wall-clock milliseconds from start to finish, floored at zero.
     pub fn duration_ms(&self) -> i64 {
-        (self.finished_at - self.started_at)
-            .num_milliseconds()
-            .max(0)
+        crate::timeutil::elapsed_ms(self.started_at, self.finished_at)
     }
 
     /// A zero-activity `Skipped` result at a single instant — used for
     /// the early-exit paths in `service::BackupService::backup_source`
     /// (disabled source, VPN guard, dry-run).
-    pub fn skipped(
-        source: impl Into<String>,
-        at: DateTime<Utc>,
-        reason: impl Into<String>,
-    ) -> Self {
+    pub fn skipped(source: impl Into<String>, at: Timestamp, reason: impl Into<String>) -> Self {
         Self {
             source: source.into(),
             status: RunStatus::Skipped,
@@ -309,7 +306,7 @@ impl RunResult {
     /// source-level error (not a connector-fetch error) aborts a run
     /// before it can begin, e.g. in `BackupService::backup_all`'s
     /// `continue_on_error` path.
-    pub fn failed(source: impl Into<String>, at: DateTime<Utc>, reason: impl Into<String>) -> Self {
+    pub fn failed(source: impl Into<String>, at: Timestamp, reason: impl Into<String>) -> Self {
         Self {
             status: RunStatus::Failed,
             ..Self::skipped(source, at, reason)
@@ -369,16 +366,16 @@ pub struct SourceStatus {
     pub live_items: u64,
     pub deleted_items: u64,
     pub last_run_status: Option<String>,
-    pub last_run_at: Option<DateTime<Utc>>,
+    pub last_run_at: Option<Timestamp>,
     pub last_mode: Option<String>,
     pub run_count: u64,
-    pub watermark: Option<DateTime<Utc>>,
+    pub watermark: Option<Timestamp>,
     pub has_interrupted_runs: bool,
     #[serde(default = "SourceStatus::default_schedule")]
     pub schedule: String,
     /// `None` means due right now.
     #[serde(default)]
-    pub next_due_at: Option<DateTime<Utc>>,
+    pub next_due_at: Option<Timestamp>,
     #[serde(default)]
     pub due_now: bool,
     /// Mirrors `SourceConfig::requires_vpn` (issue #170) — the web UI's
@@ -510,12 +507,12 @@ mod tests {
 
     #[test]
     fn run_result_duration_is_floored_at_zero() {
-        let now = Utc::now();
+        let now = Timestamp::now();
         let result = RunResult {
             source: "raindrop".to_string(),
             status: RunStatus::Success,
             started_at: now,
-            finished_at: now - chrono::Duration::seconds(5),
+            finished_at: now - jiff::SignedDuration::from_secs(5),
             mode: RunResult::default_mode(),
             run_id: None,
             fetched: 0,
@@ -535,7 +532,7 @@ mod tests {
 
     #[test]
     fn run_result_round_trips_through_json() {
-        let now = Utc::now();
+        let now = Timestamp::now();
         let result = RunResult {
             source: "github".to_string(),
             status: RunStatus::Partial,

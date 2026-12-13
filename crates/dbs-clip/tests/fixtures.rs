@@ -13,10 +13,10 @@
 //! those sites' markup; MarkTechPost refuses automated fetches, so its
 //! "preferred source" line is shown in both forms such sites use.
 
-use chrono::NaiveDate;
 use dbs_clip::{
     clip, ClipError, Clipped, FetchPath, ItemKey, Quality, SourceKind, SourceMeta, Url,
 };
+use jiff::civil::Date;
 
 fn fixture(name: &str) -> String {
     let path = format!("{}/tests/fixtures/{name}.html", env!("CARGO_MANIFEST_DIR"));
@@ -26,10 +26,10 @@ fn fixture(name: &str) -> String {
 fn meta(source: &str) -> SourceMeta {
     SourceMeta {
         source: Url::parse(source).expect("fixture url"),
-        clipped: NaiveDate::from_ymd_opt(2026, 11, 24).expect("date"),
+        clipped: Date::new(2026, 11, 24).expect("date"),
         fetch_path: FetchPath::Live,
         key: Some(ItemKey::raindrop(1914904474)),
-        saved: NaiveDate::from_ymd_opt(2026, 11, 2),
+        saved: Date::new(2026, 11, 2).ok(),
         title: Some("Bookmark title".to_string()),
         tags: vec!["Rust".to_string()],
         highlights: vec!["the owner decides when the value is dropped".to_string()],
@@ -356,7 +356,7 @@ fn landing_copy_is_kept_but_flagged_thin_1903071288() {
 fn a_feed_date_after_the_bookmark_is_not_published_1911036731() {
     // The feed shows the day it is fetched; the bookmark is older.
     let mut feed = meta("https://lacuna.example/");
-    feed.clipped = NaiveDate::from_ymd_opt(2026, 12, 1).expect("date");
+    feed.clipped = Date::new(2026, 12, 1).expect("date");
     let clipped = clip(&fixture("daily_feed"), &feed).expect("clips");
     assert!(
         clipped.frontmatter.contains("\npublished:\n"),

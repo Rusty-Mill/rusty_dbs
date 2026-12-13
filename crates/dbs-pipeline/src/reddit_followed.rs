@@ -13,10 +13,10 @@
 
 use std::collections::HashSet;
 
-use chrono::NaiveDate;
 use dbs_clip::reddit;
 use dbs_connector_reddit::{AcquireOutput, Request};
 use dbs_core::ConnectorError;
+use jiff::civil::Date;
 use serde_json::Value;
 
 use crate::ledger::Ledger;
@@ -59,11 +59,7 @@ pub fn known_posts(ledger: &Ledger) -> Vec<String> {
 
 /// This week's followed threads: asks the acquisition for each
 /// subscribed subreddit's top posts, then [`select_weekly`].
-pub fn weekly<A>(
-    acquire: &mut A,
-    known: Vec<String>,
-    clipped: NaiveDate,
-) -> Result<Listing, SourceError>
+pub fn weekly<A>(acquire: &mut A, known: Vec<String>, clipped: Date) -> Result<Listing, SourceError>
 where
     A: FnMut(&Request) -> Result<AcquireOutput, ConnectorError>,
 {
@@ -95,7 +91,7 @@ pub fn select_weekly(
     children: &[Value],
     known: &HashSet<String>,
     per_subreddit: usize,
-    clipped: NaiveDate,
+    clipped: Date,
 ) -> Listing {
     let mut listing = Listing::default();
     let mut taken: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
@@ -136,7 +132,7 @@ pub fn select_weekly(
     listing
 }
 
-fn followed_item(child: &Value, key: ItemKey, clipped: NaiveDate) -> Result<Item, Rejected> {
+fn followed_item(child: &Value, key: ItemKey, clipped: Date) -> Result<Item, Rejected> {
     let reject = |reason: String| Rejected {
         key: Some(key.clone()),
         reason,

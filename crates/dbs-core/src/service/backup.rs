@@ -1,9 +1,8 @@
 //! Per-source and batch backup orchestration: `backup_source`, `backup_all` (sequential and parallel), and their option/progress types.
+use jiff::Timestamp;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
-
-use chrono::{Duration as ChronoDuration, Utc};
 
 use super::schedule::{choose_mode, vpn_guard_skip};
 use super::{run_status_str, BackupService, ConnectorRunOutcome, ProgressSink};
@@ -156,7 +155,7 @@ impl<'a> BackupService<'a> {
             .get(name)
             .ok_or_else(|| DbsError::Run(BackupRunError::UnknownSource(name.to_string())))?
             .clone();
-        let now = Utc::now();
+        let now = Timestamp::now();
         if !sc.enabled {
             return Ok(RunResult::skipped(name, now, "source disabled"));
         }
@@ -243,7 +242,7 @@ impl<'a> BackupService<'a> {
         }
 
         let since = watermark
-            .map(|w| w - ChronoDuration::seconds(self.config.default_overlap_seconds as i64));
+            .map(|w| crate::timeutil::minus_secs(w, self.config.default_overlap_seconds as i64));
         let runner = self.runner;
         let storage: &mut dyn Storage = self.storage;
         let outcome = runner.run_connector_with_progress(
@@ -259,7 +258,7 @@ impl<'a> BackupService<'a> {
             opts.cancel.as_ref(),
             opts.on_progress,
         );
-        let finished_at = Utc::now();
+        let finished_at = Timestamp::now();
 
         // Each cleanup step is best-effort and independent, mirroring
         // the reference's `finally` block — one failure can't mask the
@@ -352,7 +351,7 @@ impl<'a> BackupService<'a> {
         names.sort();
 
         if opts.only_due {
-            let now = Utc::now();
+            let now = Timestamp::now();
             let mut due = Vec::with_capacity(names.len());
             for name in names {
                 if self.source_is_due(&name, now)? {
@@ -418,7 +417,7 @@ impl<'a> BackupService<'a> {
                     if !opts.continue_on_error {
                         return Err(e);
                     }
-                    results.push(RunResult::failed(name, Utc::now(), e.to_string()));
+                    results.push(RunResult::failed(name, Timestamp::now(), e.to_string()));
                 }
             }
         }
@@ -518,7 +517,7 @@ impl<'a> BackupService<'a> {
                             Ok(r) => crate::sync::lock(results)[idx] = Some(r),
                             Err(e) => {
                                 if continue_on_error {
-                                    let now = Utc::now();
+                                    let now = Timestamp::now();
                                     crate::sync::lock(results)[idx] =
                                         Some(RunResult::failed(&name, now, e.to_string()));
                                 } else {

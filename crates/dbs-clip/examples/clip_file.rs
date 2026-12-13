@@ -27,7 +27,9 @@ fn main() -> ExitCode {
     };
     let meta = SourceMeta {
         source,
-        clipped: chrono::Utc::now().date_naive(),
+        clipped: jiff::Timestamp::now()
+            .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+            .date(),
         fetch_path: FetchPath::Live,
         key: None,
         saved: None,

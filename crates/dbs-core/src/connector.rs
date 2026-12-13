@@ -19,10 +19,9 @@
 //! `RaindropConnector`) are now present; a logger equivalent is still
 //! missing.
 
+use jiff::Timestamp;
 use std::cell::RefCell;
 use std::path::PathBuf;
-
-use chrono::{DateTime, Utc};
 
 use crate::cancel::CancelToken;
 use crate::capabilities::{AuthCapture, Capabilities, ItemKind};
@@ -46,7 +45,7 @@ pub struct RunContext {
     pub source_name: String,
     pub cursor: Option<Cursor>,
     /// Engine watermark = max(updated_at) committed so far.
-    pub since: Option<DateTime<Utc>>,
+    pub since: Option<Timestamp>,
     pub secrets: Secrets,
     pub run_id: i64,
     /// `"incremental"` | `"reconcile"` | `"full"`.
