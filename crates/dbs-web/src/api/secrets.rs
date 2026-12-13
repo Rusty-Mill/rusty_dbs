@@ -233,10 +233,18 @@ pub(super) async fn import_secret(
             SessionKind::Dir => "browser_session",
             SessionKind::Cookies => "browser_cookies",
         };
-        install_capture(capture_kind, &upload.path, &path, &fs_rename, || {
-            crate::envfile::set_var(&config.env_file_path(), &name, &path.to_string_lossy())
-                .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
-        })?;
+        let stage = config.base_dir.join("captures").join(".staging");
+        install_capture(
+            capture_kind,
+            &upload.path,
+            &path,
+            &stage,
+            &fs_rename,
+            || {
+                crate::envfile::set_var(&config.env_file_path(), &name, &path.to_string_lossy())
+                    .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+            },
+        )?;
         Ok(json!({ "note": format!("Imported \u{2014} {name} set.") }))
     })
     .await

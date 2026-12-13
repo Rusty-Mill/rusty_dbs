@@ -321,37 +321,63 @@ pub(super) fn fs_rename(from: &FsPath, to: &FsPath) -> std::io::Result<()> {
 
 pub(super) type Rename<'a> = &'a dyn Fn(&FsPath, &FsPath) -> std::io::Result<()>;
 
+/// Stable 64-bit FNV-1a, hex: names a target's staging slot across runs.
+pub(super) fn slot_key(path: &FsPath) -> String {
+    let hash = path
+        .to_string_lossy()
+        .bytes()
+        .fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+            (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+        });
+    format!("{hash:016x}")
+}
+
 /// Stores a capture at `path` and runs `register`, all or nothing: the upload
-/// is staged beside `path`, swapped in with the previous capture kept aside as
-/// `<name>.old`, and if `register` fails the previous capture is restored (or
+/// is staged in `stage_dir` (a directory this code owns exclusively, one slot
+/// per target), swapped in with the previous capture kept aside there as
+/// `<slot>.old`, and if `register` fails the previous capture is restored (or
 /// the new one removed), so a failed save never leaves partial credential
 /// state. A backup that cannot be restored is kept, never deleted, and blocks
-/// later imports until someone resolves it. Errors name files only, never
-/// paths or contents. `rename` is injectable so tests can fail it.
+/// later imports until someone resolves it. Only slot files in `stage_dir` are
+/// ever created or deleted, never anything beside a configured target, and a
+/// target inside `stage_dir` is refused. Errors name files only, never paths
+/// or contents. `rename` is injectable so tests can fail it.
 pub(super) fn install_capture(
     kind: &str,
     upload: &FsPath,
     path: &FsPath,
+    stage_dir: &FsPath,
     rename: Rename,
     register: impl FnOnce() -> Result<(), ApiError>,
 ) -> Result<(), ApiError> {
-    let sibling = |suffix: &str| {
+    let io = |e: std::io::Error| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+    if path.starts_with(stage_dir) {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "a capture target cannot live in the managed staging directory".to_string(),
+        ));
+    }
+    crate::setup::ensure_private_dir(stage_dir)
+        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let key = slot_key(path);
+    let (staged, backup) = (
+        stage_dir.join(format!("{key}.new")),
+        stage_dir.join(format!("{key}.old")),
+    );
+    let backup_name = format!("{key}.old");
+    // One import at a time: concurrent saves would share the staging slots.
+    let _guard = IMPORT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    // A leftover from before staging moved here may be the only copy.
+    let legacy = {
         let mut p = path.as_os_str().to_owned();
-        p.push(suffix);
+        p.push(".old");
         PathBuf::from(p)
     };
-    let (staged, backup) = (sibling(".new"), sibling(".old"));
-    let backup_name = backup
-        .file_name()
-        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-    // One import at a time: concurrent saves would share the staging paths.
-    let _guard = IMPORT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let io = |e: std::io::Error| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
-    if std::fs::symlink_metadata(&backup).is_ok() {
+    if std::fs::symlink_metadata(&backup).is_ok() || std::fs::symlink_metadata(&legacy).is_ok() {
         return Err(ApiError(
             StatusCode::CONFLICT,
             format!(
-                "an earlier import left an unresolved backup ({backup_name}) in the captures \
+                "an earlier import left an unresolved backup ({backup_name}) in the staging \
                  directory; it may be the only copy of the previous capture. Restore it \
                  (rename it over the capture) or remove it, then import again"
             ),
@@ -514,9 +540,15 @@ pub(super) async fn import_capture(
         }
 
         let target_path = capture_target_path(&config, &target, &spec)?;
-        install_capture(&spec.kind, &upload.path, &target_path, &fs_rename, || {
-            register_capture(&config, &spec, &target_path)
-        })?;
+        let stage = config.base_dir.join("captures").join(".staging");
+        install_capture(
+            &spec.kind,
+            &upload.path,
+            &target_path,
+            &stage,
+            &fs_rename,
+            || register_capture(&config, &spec, &target_path),
+        )?;
 
         Ok(json!({
             "note": format!("Imported \u{2014} {} set.", spec.secret_key),

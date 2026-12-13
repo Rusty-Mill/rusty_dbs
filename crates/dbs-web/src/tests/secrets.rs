@@ -192,7 +192,7 @@ async fn secrets_import_rolls_back_when_the_env_entry_cannot_be_saved() {
     let mut left: Vec<_> = std::fs::read_dir(&captures)
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-        .filter(|n| n != ".uploads")
+        .filter(|n| n != ".uploads" && n != ".staging")
         .collect();
     left.sort();
     assert_eq!(
@@ -468,7 +468,10 @@ fn assert_no_leftovers(captures: &std::path::Path) {
         .unwrap()
         .map(|e| e.unwrap().file_name())
         .collect();
-    assert!(names.iter().all(|n| n == ".uploads"), "{names:?}");
+    assert!(
+        names.iter().all(|n| n == ".uploads" || n == ".staging"),
+        "{names:?}"
+    );
     assert_eq!(
         std::fs::read_dir(captures.join(".uploads")).map_or(0, Iterator::count),
         0
