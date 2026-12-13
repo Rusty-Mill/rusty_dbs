@@ -6,6 +6,7 @@ fn book(source: &str, id: &str, title: &str, isbn: Option<&str>) -> Book {
         id: id.into(),
         title: title.into(),
         isbn: isbn.map(str::to_string),
+        authors: Vec::new(),
     }
 }
 
@@ -122,4 +123,21 @@ fn languages_and_numbers_keep_titles_distinct() {
     }
     assert_eq!(normalize_title("Programming C++"), "programming cplusplus");
     assert_eq!(normalize_title("Programming C#"), "programming csharp");
+}
+
+#[test]
+fn same_title_with_disjoint_authors_is_not_a_match() {
+    let mut a = book("humble", "1", "Clean Code", None);
+    let mut b = book("packt", "2", "Clean Code", None);
+    a.authors = vec!["Robert C. Martin".into()];
+    b.authors = vec!["Someone Else".into()];
+    assert!(cross_source_duplicates(&[a.clone(), b.clone()]).is_empty());
+    assert!(find_owned(&[a.clone()], &b).is_empty());
+    b.authors = vec!["robert c. martin".into()];
+    assert_eq!(cross_source_duplicates(&[a, b]).len(), 1);
+}
+
+#[test]
+fn an_empty_inventory_owns_nothing() {
+    assert!(find_owned(&[], &book("bundle", "x", "Anything", None)).is_empty());
 }

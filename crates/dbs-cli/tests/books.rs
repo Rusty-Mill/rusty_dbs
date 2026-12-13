@@ -100,7 +100,7 @@ fn duplicates_lists_books_held_in_two_sources_only() {
         "{text}"
     );
     assert!(
-        text.contains("1 duplicate pair(s) across 4 books"),
+        text.contains("1 possible duplicate pair(s) across 4 books"),
         "{text}"
     );
 
@@ -116,7 +116,7 @@ fn an_empty_database_reports_no_duplicates() {
     let cfg = write_config(&dir);
     let out = run(&dir, &cfg, &["books", "duplicates"]);
     assert!(out.status.success());
-    assert!(String::from_utf8_lossy(&out.stdout).contains("No duplicates across 0 books."));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("No possible duplicates across 0 books."));
 }
 
 #[test]

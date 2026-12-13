@@ -7,7 +7,8 @@
 //!
 //! Tiers, strongest first: equal ISBN (1.0), equal normalised title (0.95),
 //! then Jaro-Winkler similarity of normalised titles at or above
-//! [`FUZZY_THRESHOLD`]. A confirmed *different* ISBN on both sides vetoes
+//! [`FUZZY_THRESHOLD`]. Title-only matches (not ISBN) are dropped when both
+//! books list authors and share none. A confirmed *different* ISBN on both sides vetoes
 //! the fuzzy tier only (not the exact-title tier, since editions of one
 //! title share a normalised form by design): that stops "Mastering Palo Alto
 //! Networks" matching "Mastering Bootstrap 4" on their shared prefix. The
@@ -31,6 +32,8 @@ pub struct Book {
     pub id: String,
     pub title: String,
     pub isbn: Option<String>,
+    /// Author names, when the source reports them (may be empty).
+    pub authors: Vec<String>,
 }
 
 /// Why two books were matched.
@@ -67,6 +70,7 @@ struct Keyed<'a> {
     book: &'a Book,
     title: String,
     isbn: Option<String>,
+    authors: Vec<String>,
 }
 
 impl<'a> Keyed<'a> {
@@ -80,6 +84,12 @@ impl<'a> Keyed<'a> {
             book,
             title: normalize_title(&book.title),
             isbn,
+            authors: book
+                .authors
+                .iter()
+                .map(|a| normalize_title(a))
+                .filter(|a| !a.is_empty())
+                .collect(),
         }
     }
 }
@@ -90,6 +100,13 @@ fn compare(a: &Keyed, b: &Keyed) -> Option<Reason> {
     }
     // An untitled book has nothing to match on (and empty strings score 1.0).
     if a.title.is_empty() || b.title.is_empty() {
+        return None;
+    }
+    // Title-only evidence is void when both sides name authors and share none.
+    let authors_conflict = !a.authors.is_empty()
+        && !b.authors.is_empty()
+        && !a.authors.iter().any(|x| b.authors.contains(x));
+    if authors_conflict {
         return None;
     }
     if a.title == b.title {

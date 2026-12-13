@@ -28,6 +28,11 @@ pub(super) fn book_from_row(row: &ItemRow) -> Option<Book> {
         id: text(row.get("external_id"))?,
         title: text(row.get("title")).or_else(|| text(raw.and_then(|r| r.get("title"))))?,
         isbn: text(raw.and_then(|r| r.get("isbn"))),
+        authors: raw
+            .and_then(|r| r.get("authors"))
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(|v| text(Some(v))).collect())
+            .unwrap_or_default(),
     })
 }
 
@@ -79,7 +84,7 @@ pub(super) fn cmd_books_duplicates(config_path: &Path, json_out: bool) -> i32 {
         return 0;
     }
     if pairs.is_empty() {
-        println!("No duplicates across {} books.", books.len());
+        println!("No possible duplicates across {} books.", books.len());
         return 0;
     }
     for p in &pairs {
@@ -93,7 +98,7 @@ pub(super) fn cmd_books_duplicates(config_path: &Path, json_out: bool) -> i32 {
         );
     }
     println!(
-        "{} duplicate pair(s) across {} books.",
+        "{} possible duplicate pair(s) across {} books (title matches may be one purchase mirrored by a Library import and a direct connector).",
         pairs.len(),
         books.len()
     );
@@ -129,16 +134,19 @@ fn report_bundle(bundle: &BundleContents, owned: &[Book], include_fiction: bool)
             id: item.title.clone(),
             title: item.title.clone(),
             isbn: None,
+            authors: item.authors.clone(),
         };
         match find_owned(owned, &candidate).first() {
             Some((have, reason)) => {
                 report.owned += 1;
                 report.lines.push(format!(
-                    "  OWNED  {}  (you have \"{}\" in {}: {reason})",
+                    "  Likely title match  {}  (imported \"{}\" in {}: {reason}; not purchase evidence)",
                     item.title, have.title, have.source
                 ));
             }
-            None => report.lines.push(format!("  new    {}", item.title)),
+            None => report
+                .lines
+                .push(format!("  Not found in imported inventory  {}", item.title)),
         }
     }
     report
@@ -193,7 +201,10 @@ pub(super) fn cmd_books_check_bundle(
                 } else {
                     String::new()
                 };
-                println!("   {} of {} already owned{hidden}\n", r.owned, r.total);
+                println!(
+                    "   {} of {} have a likely match in imported inventory{hidden}\n",
+                    r.owned, r.total
+                );
             }
             Err(e) => {
                 failed += 1;
@@ -240,6 +251,7 @@ mod tests {
             id: "1".into(),
             title: "Programming Rust, 2nd Edition".into(),
             isbn: None,
+            authors: vec!["Jim Blandy".into()],
         }]
     }
 
@@ -248,11 +260,26 @@ mod tests {
         let r = report_bundle(&bundle(), &owned(), false);
         assert_eq!((r.owned, r.total, r.hidden), (1, 2, 1));
         assert!(
-            r.lines[0].starts_with("  OWNED  Programming Rust") && r.lines[0].contains("in packt")
+            r.lines[0].starts_with("  Likely title match  Programming Rust")
+                && r.lines[0].contains("in packt")
         );
-        assert_eq!(r.lines[1], "  new    Kubernetes Patterns");
+        assert_eq!(
+            r.lines[1],
+            "  Not found in imported inventory  Kubernetes Patterns"
+        );
         let all = report_bundle(&bundle(), &owned(), true);
         assert_eq!((all.total, all.hidden), (3, 0));
+    }
+
+    #[test]
+    fn a_same_title_by_another_author_is_not_a_match_and_empty_inventory_finds_none() {
+        let mut b = bundle();
+        b.items[0].authors = vec!["Someone Else".into()];
+        let r = report_bundle(&b, &owned(), false);
+        assert_eq!(r.owned, 0);
+        let empty = report_bundle(&bundle(), &[], false);
+        assert_eq!((empty.owned, empty.total), (0, 2));
+        assert!(empty.lines.iter().all(|l| l.contains("Not found")));
     }
 
     #[test]
