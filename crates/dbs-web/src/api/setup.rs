@@ -223,7 +223,21 @@ pub(crate) fn capture_target_path(
     spec: &AuthCapture,
 ) -> Result<PathBuf, ApiError> {
     if !spec.target_path.is_empty() {
-        return Ok(PathBuf::from(&spec.target_path));
+        // A declared destination must be one plain file name directly in
+        // `captures/` (no `..` spellings, no staging directory, no aliases),
+        // so every destination has exactly one identity.
+        let path = PathBuf::from(&spec.target_path);
+        let captures = PathBuf::from(dbs_core::display_path(&config.base_dir.join("captures")));
+        return if is_plain_child(&captures, &path) {
+            Ok(path)
+        } else {
+            Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                format!(
+                    "{target:?}'s declared capture path must be a plain file name in captures/"
+                ),
+            ))
+        };
     }
     // The name becomes one file name in `captures/`; a separator or dot-name
     // would let a target (or its `.new`/`.old` staging siblings) land in or
@@ -321,6 +335,16 @@ pub(super) fn fs_rename(from: &FsPath, to: &FsPath) -> std::io::Result<()> {
 
 pub(super) type Rename<'a> = &'a dyn Fn(&FsPath, &FsPath) -> std::io::Result<()>;
 
+/// Whether `path` is `dir/<name>` exactly: its parent is `dir` component for
+/// component (so any `..` spelling fails) and the name isn't dot-led (the
+/// managed `.staging` / `.uploads` directories).
+fn is_plain_child(dir: &FsPath, path: &FsPath) -> bool {
+    path.parent() == Some(dir)
+        && path
+            .file_name()
+            .is_some_and(|n| !n.to_string_lossy().starts_with('.'))
+}
+
 /// Stable 64-bit FNV-1a, hex: names a target's staging slot across runs.
 pub(super) fn slot_key(path: &FsPath) -> String {
     let hash = path
@@ -340,7 +364,7 @@ pub(super) fn slot_key(path: &FsPath) -> String {
 /// state. A backup that cannot be restored is kept, never deleted, and blocks
 /// later imports until someone resolves it. Only slot files in `stage_dir` are
 /// ever created or deleted, never anything beside a configured target, and a
-/// target inside `stage_dir` is refused. Errors name files only, never paths
+/// target that is not a plain child of the captures directory is refused. Errors name files only, never paths
 /// or contents. `rename` is injectable so tests can fail it.
 pub(super) fn install_capture(
     kind: &str,
@@ -351,10 +375,16 @@ pub(super) fn install_capture(
     register: impl FnOnce() -> Result<(), ApiError>,
 ) -> Result<(), ApiError> {
     let io = |e: std::io::Error| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
-    if path.starts_with(stage_dir) {
+    // Fail closed unless the destination has one unambiguous identity: a
+    // plain child of the captures directory that holds the staging directory.
+    if !stage_dir
+        .parent()
+        .is_some_and(|captures| is_plain_child(captures, path))
+    {
         return Err(ApiError(
             StatusCode::BAD_REQUEST,
-            "a capture target cannot live in the managed staging directory".to_string(),
+            "a capture target must be a plain file name directly in the captures directory"
+                .to_string(),
         ));
     }
     crate::setup::ensure_private_dir(stage_dir)

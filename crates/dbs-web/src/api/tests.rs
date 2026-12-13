@@ -195,7 +195,7 @@ fn staging_and_recovery_never_touch_other_targets_or_their_lookalike_names() {
 
 #[cfg(unix)]
 #[test]
-fn a_target_inside_the_staging_directory_is_refused() {
+fn targets_that_are_not_plain_children_of_captures_are_refused() {
     let dir = install_dir("in-staging");
     let stage = dir.join(".staging");
     let up = dir.join("up");
@@ -204,6 +204,21 @@ fn a_target_inside_the_staging_directory_is_refused() {
     let err =
         install_capture("browser_cookies", &up, &path, &stage, &fs_rename, || Ok(())).unwrap_err();
     assert_eq!(err.0, StatusCode::BAD_REQUEST);
+    // Aliases and look-alikes of a destination fail closed instead of
+    // getting a recovery slot of their own.
+    for alias in ["sub/../cap", "sub/cap", ".staging/../.staging/x", ".hidden"] {
+        let alias = dir.join(alias);
+        let err = install_capture(
+            "browser_cookies",
+            &up,
+            &alias,
+            &stage,
+            &fs_rename,
+            || Ok(()),
+        )
+        .unwrap_err();
+        assert_eq!(err.0, StatusCode::BAD_REQUEST, "{alias:?}");
+    }
 }
 
 #[cfg(unix)]

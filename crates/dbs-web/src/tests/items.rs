@@ -278,6 +278,15 @@ fn a_capture_path_never_carries_the_windows_verbatim_prefix() {
             "{bad:?} must be refused"
         );
     }
+    let mut declared = spec.clone();
+    for bad in [
+        "/x/captures/../captures/cap",
+        "/x/other/cap",
+        "/x/captures/.staging/cap",
+    ] {
+        declared.target_path = bad.to_string();
+        assert!(crate::api::capture_target_path(&config, "reddit", &declared).is_err());
+    }
     let path = crate::api::capture_target_path(&config, "reddit", &spec).unwrap();
     let text = path.to_string_lossy();
     assert!(!text.starts_with(r"\\?\"), "{text}");
