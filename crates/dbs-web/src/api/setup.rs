@@ -223,7 +223,30 @@ pub(crate) fn capture_target_path(
     spec: &AuthCapture,
 ) -> Result<PathBuf, ApiError> {
     if !spec.target_path.is_empty() {
-        return Ok(PathBuf::from(&spec.target_path));
+        // A declared destination must be one plain file name directly in
+        // `captures/` (no `..` spellings, no staging directory, no aliases),
+        // so every destination has exactly one identity.
+        let path = PathBuf::from(&spec.target_path);
+        let captures = PathBuf::from(dbs_core::display_path(&config.base_dir.join("captures")));
+        return if is_plain_child(&captures, &path) {
+            Ok(path)
+        } else {
+            Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                format!(
+                    "{target:?}'s declared capture path must be a plain file name in captures/"
+                ),
+            ))
+        };
+    }
+    // The name becomes one file name in `captures/`; a separator or dot-name
+    // would let a target (or its `.new`/`.old` staging siblings) land in or
+    // clobber another source's files.
+    if target.is_empty() || target.starts_with('.') || target.contains(['/', '\\', ':', '\0']) {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            format!("{target:?} cannot be used as a capture file name"),
+        ));
     }
     let suffix = match spec.kind.as_str() {
         "browser_session" => "session",
@@ -258,21 +281,41 @@ pub(super) fn register_capture(
     .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
 }
 
-/// Validates an uploaded session artifact for capture `kind` and writes it
-/// to `target_path` (owner-only). Nothing is written when validation fails.
-pub(super) fn store_capture(kind: &str, data: &[u8], target_path: &FsPath) -> Result<(), ApiError> {
+/// Largest cookies / storage-state upload (they are small text files).
+const MAX_TEXT_UPLOAD: u64 = 8 * 1024 * 1024;
+
+/// Validates the uploaded session artifact at `upload` for capture `kind` and
+/// writes it to `target_path` (owner-only). A zip is read from disk, never
+/// held whole in memory.
+pub(super) fn store_capture(
+    kind: &str,
+    upload: &FsPath,
+    target_path: &FsPath,
+) -> Result<(), ApiError> {
     let bad = |e: String| ApiError(StatusCode::BAD_REQUEST, e);
-    match kind {
-        "browser_session" => crate::setup::extract_session_zip(data, target_path).map_err(bad),
-        "browser_cookies" => {
-            crate::setup::validate_netscape_cookies(&String::from_utf8_lossy(data)).map_err(bad)?;
-            write_capture_file(target_path, data)
-        }
-        _ => {
-            crate::setup::validate_storage_state(&String::from_utf8_lossy(data)).map_err(bad)?;
-            write_capture_file(target_path, data)
-        }
+    let io = |e: std::io::Error| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+    let file = std::fs::File::open(upload).map_err(io)?;
+    if kind == "browser_session" {
+        return crate::setup::extract_session_zip_from(file, target_path).map_err(bad);
     }
+    let mut data = Vec::new();
+    std::io::Read::read_to_end(
+        &mut std::io::Read::take(file, MAX_TEXT_UPLOAD + 1),
+        &mut data,
+    )
+    .map_err(io)?;
+    if data.len() as u64 > MAX_TEXT_UPLOAD {
+        return Err(bad(
+            "the file is too large for this kind of capture".to_string()
+        ));
+    }
+    let text = String::from_utf8_lossy(&data);
+    if kind == "browser_cookies" {
+        crate::setup::validate_netscape_cookies(&text).map_err(bad)?;
+    } else {
+        crate::setup::validate_storage_state(&text).map_err(bad)?;
+    }
+    write_capture_file(target_path, &data)
 }
 
 /// Removes a file or directory we own, never following a symlink.
@@ -292,44 +335,90 @@ pub(super) fn fs_rename(from: &FsPath, to: &FsPath) -> std::io::Result<()> {
 
 pub(super) type Rename<'a> = &'a dyn Fn(&FsPath, &FsPath) -> std::io::Result<()>;
 
+/// Whether `path` is `dir/<name>` exactly: its parent is `dir` component for
+/// component (so any `..` spelling fails) and the name isn't dot-led (the
+/// managed `.staging` / `.uploads` directories).
+///
+/// Both sides are compared prefix-free (`display_path`): the configured base
+/// directory keeps Windows' `\\?\` prefix while destinations are stored without it.
+pub(super) fn is_plain_child(dir: &FsPath, path: &FsPath) -> bool {
+    let bare = |p: &FsPath| PathBuf::from(dbs_core::display_path(p));
+    path.parent().map(bare) == Some(bare(dir))
+        && path
+            .file_name()
+            .is_some_and(|n| !n.to_string_lossy().starts_with('.'))
+}
+
+/// Stable 64-bit FNV-1a, hex: names a target's staging slot across runs.
+pub(super) fn slot_key(path: &FsPath) -> String {
+    let hash = path
+        .to_string_lossy()
+        .bytes()
+        .fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+            (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+        });
+    format!("{hash:016x}")
+}
+
 /// Stores a capture at `path` and runs `register`, all or nothing: the upload
-/// is staged beside `path`, swapped in with the previous capture kept aside as
-/// `<name>.old`, and if `register` fails the previous capture is restored (or
+/// is staged in `stage_dir` (a directory this code owns exclusively, one slot
+/// per target), swapped in with the previous capture kept aside there as
+/// `<slot>.old`, and if `register` fails the previous capture is restored (or
 /// the new one removed), so a failed save never leaves partial credential
 /// state. A backup that cannot be restored is kept, never deleted, and blocks
-/// later imports until someone resolves it. Errors name files only, never
-/// paths or contents. `rename` is injectable so tests can fail it.
+/// later imports until someone resolves it. Only slot files in `stage_dir` are
+/// ever created or deleted, never anything beside a configured target, and a
+/// target that is not a plain child of the captures directory is refused. Errors name files only, never paths
+/// or contents. `rename` is injectable so tests can fail it.
 pub(super) fn install_capture(
     kind: &str,
-    data: &[u8],
+    upload: &FsPath,
     path: &FsPath,
+    stage_dir: &FsPath,
     rename: Rename,
     register: impl FnOnce() -> Result<(), ApiError>,
 ) -> Result<(), ApiError> {
-    let sibling = |suffix: &str| {
+    let io = |e: std::io::Error| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+    // Fail closed unless the destination has one unambiguous identity: a
+    // plain child of the captures directory that holds the staging directory.
+    if !stage_dir
+        .parent()
+        .is_some_and(|captures| is_plain_child(captures, path))
+    {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "a capture target must be a plain file name directly in the captures directory"
+                .to_string(),
+        ));
+    }
+    crate::setup::ensure_private_dir(stage_dir)
+        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let key = slot_key(path);
+    let (staged, backup) = (
+        stage_dir.join(format!("{key}.new")),
+        stage_dir.join(format!("{key}.old")),
+    );
+    let backup_name = format!("{key}.old");
+    // One import at a time: concurrent saves would share the staging slots.
+    let _guard = IMPORT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    // A leftover from before staging moved here may be the only copy.
+    let legacy = {
         let mut p = path.as_os_str().to_owned();
-        p.push(suffix);
+        p.push(".old");
         PathBuf::from(p)
     };
-    let (staged, backup) = (sibling(".new"), sibling(".old"));
-    let backup_name = backup
-        .file_name()
-        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-    // One import at a time: concurrent saves would share the staging paths.
-    let _guard = IMPORT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let io = |e: std::io::Error| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
-    if std::fs::symlink_metadata(&backup).is_ok() {
+    if std::fs::symlink_metadata(&backup).is_ok() || std::fs::symlink_metadata(&legacy).is_ok() {
         return Err(ApiError(
             StatusCode::CONFLICT,
             format!(
-                "an earlier import left an unresolved backup ({backup_name}) in the captures \
+                "an earlier import left an unresolved backup ({backup_name}) in the staging \
                  directory; it may be the only copy of the previous capture. Restore it \
                  (rename it over the capture) or remove it, then import again"
             ),
         ));
     }
     discard(&staged);
-    if let Err(e) = store_capture(kind, data, &staged) {
+    if let Err(e) = store_capture(kind, upload, &staged) {
         discard(&staged);
         return Err(e);
     }
@@ -368,21 +457,84 @@ pub(super) fn install_capture(
     Ok(())
 }
 
-/// Reads the single `file` field of an upload.
-pub(super) async fn read_upload(mut multipart: Multipart) -> Result<Vec<u8>, ApiError> {
+/// One import at a time holds the upload slot, so disk use stays bounded by
+/// [`MAX_IMPORT_BYTES`] plus one extraction, however many requests arrive.
+static UPLOAD_SLOT: std::sync::LazyLock<std::sync::Arc<tokio::sync::Semaphore>> =
+    std::sync::LazyLock::new(|| std::sync::Arc::new(tokio::sync::Semaphore::new(1)));
+
+/// The one filename uploads are streamed to.
+const UPLOAD_FILE: &str = "upload";
+
+/// An upload streamed to a private temp file. The slot and the file live as
+/// long as this value, so moving it into the worker keeps both bounded for the
+/// worker's whole lifetime, and dropping it (including when the request is
+/// cancelled) deletes the file.
+pub(super) struct Upload {
+    pub(super) path: PathBuf,
+    _slot: tokio::sync::OwnedSemaphorePermit,
+}
+
+impl Drop for Upload {
+    fn drop(&mut self) {
+        std::fs::remove_file(&self.path).ok();
+    }
+}
+
+/// Streams the single `file` field of an upload into `dir/.uploads` (created private),
+/// refusing more than [`MAX_IMPORT_BYTES`]. Waits for the slot before reading
+/// any of the body.
+pub(super) async fn read_upload(
+    mut multipart: Multipart,
+    dir: &FsPath,
+) -> Result<Upload, ApiError> {
+    use tokio::io::AsyncWriteExt;
     let bad = |e: String| ApiError(StatusCode::BAD_REQUEST, e);
-    while let Some(field) = multipart
+    let io = |e: std::io::Error| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+    let slot = UPLOAD_SLOT
+        .clone()
+        .acquire_owned()
+        .await
+        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    // A directory of its own: no capture target (`<name>-cookies.txt`, ...)
+    // can share it, so clearing leftovers never touches credentials.
+    let uploads = dir.join(".uploads");
+    for d in [dir, uploads.as_path()] {
+        crate::setup::ensure_private_dir(d)
+            .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    }
+    // Leftover of an interrupted upload: only our own fixed filename, never
+    // anything else (a source name may route capture targets in here).
+    // We hold the only slot.
+    std::fs::remove_file(uploads.join(UPLOAD_FILE)).ok();
+    while let Some(mut field) = multipart
         .next_field()
         .await
         .map_err(|e| bad(e.to_string()))?
     {
-        if field.name() == Some("file") {
-            return Ok(field
-                .bytes()
-                .await
-                .map_err(|e| bad(e.to_string()))?
-                .to_vec());
+        if field.name() != Some("file") {
+            continue;
         }
+        let mut opts = tokio::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        opts.mode(0o600);
+        let path = uploads.join(UPLOAD_FILE);
+        let file = opts.open(&path).await.map_err(io)?;
+        let upload = Upload { path, _slot: slot };
+        let mut out = tokio::io::BufWriter::new(file);
+        let mut total: usize = 0;
+        while let Some(chunk) = field.chunk().await.map_err(|e| bad(e.to_string()))? {
+            total += chunk.len();
+            if total > super::MAX_IMPORT_BYTES {
+                return Err(ApiError(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "the upload is larger than the import limit".to_string(),
+                ));
+            }
+            out.write_all(&chunk).await.map_err(io)?;
+        }
+        out.flush().await.map_err(io)?;
+        return Ok(upload);
     }
     Err(bad("no \"file\" field in the upload".to_string()))
 }
@@ -405,9 +557,8 @@ pub(super) async fn import_capture(
     multipart: Multipart,
 ) -> Result<Json<Value>, ApiError> {
     require_setup_enabled(state)?;
-    let data = read_upload(multipart).await?;
-
     let config = state.config.current();
+    let upload = read_upload(multipart, &config.base_dir.join("captures")).await?;
     let result = tokio::task::spawn_blocking(move || -> Result<Value, ApiError> {
         let mut storage = open_storage(&config)?;
         let (registry, _report) = build_registry(&config);
@@ -423,8 +574,15 @@ pub(super) async fn import_capture(
         }
 
         let target_path = capture_target_path(&config, &target, &spec)?;
-        store_capture(&spec.kind, &data, &target_path)?;
-        register_capture(&config, &spec, &target_path)?;
+        let stage = config.base_dir.join("captures").join(".staging");
+        install_capture(
+            &spec.kind,
+            &upload.path,
+            &target_path,
+            &stage,
+            &fs_rename,
+            || register_capture(&config, &spec, &target_path),
+        )?;
 
         Ok(json!({
             "note": format!("Imported \u{2014} {} set.", spec.secret_key),

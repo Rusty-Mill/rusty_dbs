@@ -961,92 +961,181 @@ pub fn zip_dir(dir: &Path, out: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Extracts a zipped Playwright profile directory into `target_dir`,
-/// guarding against zip-slip: every entry must resolve to a path
-/// *inside* `target_dir`, or the whole upload is rejected before
-/// anything is written.
+/// Total bytes an imported zip may expand to (guards against zip bombs).
+const MAX_UNPACKED_BYTES: u64 = 1024 * 1024 * 1024;
+
+/// Most entries (files and directories) an imported zip may hold.
+const MAX_ENTRIES: usize = 50_000;
+
+/// Extracts a zipped Playwright profile held in memory; see
+/// [`extract_session_zip_from`].
 pub fn extract_session_zip(data: &[u8], target_dir: &Path) -> Result<(), String> {
-    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(data))
-        .map_err(|e| format!("not a valid zip file: {e}"))?;
+    extract_session_zip_from(std::io::Cursor::new(data), target_dir)
+}
+
+/// Extracts a zipped Playwright profile directory into `target_dir`.
+///
+/// One canonical plan ([`plan_import`]) drives both validation and
+/// extraction: every entry becomes a normalized relative path (wrapper
+/// folder stripped, `\` read as `/`), anything that could leave the
+/// destination is rejected, and the destination is checked against exactly
+/// the paths that will be written before the first write. Callers that must
+/// not disturb an existing profile extract into a fresh staging directory
+/// (see `install_capture`).
+pub fn extract_session_zip_from<R: std::io::Read + std::io::Seek>(
+    reader: R,
+    target_dir: &Path,
+) -> Result<(), String> {
+    let mut archive =
+        zip::ZipArchive::new(reader).map_err(|e| format!("not a valid zip file: {e}"))?;
+    let plan = plan_import(&mut archive)?;
 
     // Validate everything before the first mutation. The only side effect
     // allowed here is creating a missing destination, which is removed again
     // (it is still empty) if validation fails.
     let created = std::fs::symlink_metadata(target_dir).is_err();
-    let validated = validate_import(&mut archive, target_dir);
+    let validated = validate_destination(&plan, target_dir);
     if validated.is_err() && created {
         std::fs::remove_dir(target_dir).ok();
     }
     validated?;
 
     restrict_strict(target_dir, 0o700)?;
-    // Playwright profiles hold no symlinks: drop them rather than trust
-    // their targets.
-    let options = zip::read::ExtractOptions::default()
-        .symlink_action(zip::read::SymlinkExtractAction::NoExtract);
-    archive
-        .extract_with_options(target_dir, options)
-        .map_err(|e| format!("failed to extract zip: {e}"))?;
+    let io = |e: std::io::Error| format!("failed to extract zip: {e}");
+    let mut budget = MAX_UNPACKED_BYTES;
+    for item in &plan {
+        let dest = target_dir.join(&item.rel);
+        if item.dir {
+            std::fs::create_dir_all(&dest).map_err(io)?;
+            continue;
+        }
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent).map_err(io)?;
+        }
+        let mut entry = archive
+            .by_index(item.index)
+            .map_err(|e| format!("could not read zip entry {}: {e}", item.index))?;
+        let mut out = std::fs::File::create(&dest).map_err(io)?;
+        let copied = std::io::copy(&mut std::io::Read::take(&mut entry, budget + 1), &mut out)
+            .map_err(io)?;
+        budget = budget
+            .checked_sub(copied)
+            .ok_or("zip expands beyond the allowed size")?;
+    }
     // Whatever modes the archive carried, the profile is owner-only.
     tighten_tree(target_dir)
 }
 
+/// One archive entry to write: its index, normalized path (relative, only
+/// plain components) and whether it is a directory.
+struct Planned {
+    index: usize,
+    rel: std::path::PathBuf,
+    dir: bool,
+}
+
+/// Normalized components of an entry name (`\` read as `/`), rejecting
+/// absolute paths, drive prefixes and `..`.
+fn name_components(name: &str) -> Result<Vec<String>, String> {
+    let normalized = name.replace('\\', "/");
+    let bad = || format!("zip entry escapes target directory: {name:?}");
+    if normalized.starts_with('/') {
+        return Err(bad());
+    }
+    let mut parts = Vec::new();
+    for part in normalized.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => return Err(bad()),
+            p if p.contains(':') || p.contains('\0') => return Err(bad()),
+            p => parts.push(p.to_string()),
+        }
+    }
+    Ok(parts)
+}
+
+/// Builds the single list of paths an import will write. A zip made by
+/// compressing the profile *folder* rather than its contents has every entry
+/// under one top-level folder (other than a profile's own `Default`); that
+/// folder is stripped. Symlink entries are dropped, and the declared
+/// uncompressed sizes are bounded.
+fn plan_import<R: std::io::Read + std::io::Seek>(
+    archive: &mut zip::ZipArchive<R>,
+) -> Result<Vec<Planned>, String> {
+    if archive.len() > MAX_ENTRIES {
+        return Err(format!("zip holds more than {MAX_ENTRIES} entries"));
+    }
+    let mut entries = Vec::new();
+    let mut total: u64 = 0;
+    for index in 0..archive.len() {
+        let entry = archive
+            .by_index(index)
+            .map_err(|e| format!("could not read zip entry {index}: {e}"))?;
+        let name = entry
+            .name()
+            .map_err(|e| format!("invalid zip entry name at {index}: {e}"))?
+            .into_owned();
+        if entry.unix_mode().is_some_and(|m| m & 0o170000 == 0o120000) {
+            continue;
+        }
+        total = total.saturating_add(entry.size());
+        if total > MAX_UNPACKED_BYTES {
+            return Err("zip expands beyond the allowed size".to_string());
+        }
+        entries.push((index, name_components(&name)?, entry.is_dir()));
+    }
+    let wrapper = entries
+        .iter()
+        .map(|(_, c, dir)| match c.as_slice() {
+            [] => None,
+            [only] if *dir => Some(only.as_str()),
+            [first, _, ..] => Some(first.as_str()),
+            _ => Some(""),
+        })
+        .try_fold(None, |acc: Option<&str>, f| match (acc, f?) {
+            (_, "") => None,
+            (None, f) => Some(Some(f)),
+            (Some(a), f) if a == f => Some(Some(a)),
+            _ => None,
+        })
+        .flatten()
+        .filter(|w| *w != "Default")
+        .map(str::to_string);
+    let skip = usize::from(wrapper.is_some());
+    Ok(entries
+        .into_iter()
+        .filter(|(_, c, _)| c.len() > skip)
+        .map(|(index, c, dir)| Planned {
+            index,
+            rel: c[skip..].iter().collect(),
+            dir,
+        })
+        .collect())
+}
+
 /// Read-only checks run before an import touches anything: the destination
-/// is a private-safe directory, holds no multiply linked files, and no entry
-/// escapes it or passes through a symlink.
-fn validate_import(
-    archive: &mut zip::ZipArchive<std::io::Cursor<&[u8]>>,
-    target_dir: &Path,
-) -> Result<(), String> {
+/// is a private-safe directory, holds no multiply linked files, and none of
+/// the planned destination paths passes through a symlink, a file used as a
+/// directory, or a directory used as a file.
+fn validate_destination(plan: &[Planned], target_dir: &Path) -> Result<(), String> {
     ensure_private_dir(target_dir)?;
     reject_shared_files(target_dir)?;
-    let base = target_dir
-        .canonicalize()
-        .map_err(|e| format!("could not resolve {}: {e}", target_dir.display()))?;
-
-    for i in 0..archive.len() {
-        let entry_name = archive
-            .by_index(i)
-            .map_err(|e| format!("could not read zip entry {i}: {e}"))?
-            .name()
-            .map_err(|e| format!("invalid zip entry name at {i}: {e}"))?
-            .into_owned();
-        let joined = target_dir.join(&entry_name);
-        // The entry needn't exist yet to check containment: walk its
-        // components against `base` directly instead of canonicalizing
-        // (which requires the path to already exist).
-        let mut resolved = base.clone();
-        for component in joined
-            .strip_prefix(target_dir)
-            .unwrap_or(&joined)
-            .components()
-        {
-            match component {
-                std::path::Component::ParentDir => {
-                    if !resolved.pop() {
-                        return Err(format!(
-                            "zip entry escapes target directory: {entry_name:?}"
-                        ));
-                    }
-                }
-                std::path::Component::Normal(part) => {
-                    resolved.push(part);
-                    // A link already on disk would redirect the write elsewhere.
-                    if std::fs::symlink_metadata(&resolved)
-                        .is_ok_and(|m| m.file_type().is_symlink())
-                    {
-                        return Err(format!(
-                            "zip entry passes through a symlink: {entry_name:?}"
-                        ));
-                    }
-                }
-                _ => {}
+    for item in plan {
+        let mut at = target_dir.to_path_buf();
+        let last = item.rel.components().count().saturating_sub(1);
+        for (i, part) in item.rel.components().enumerate() {
+            at.push(part);
+            let Ok(meta) = std::fs::symlink_metadata(&at) else {
+                break; // nothing on disk below here
+            };
+            let name = item.rel.display();
+            if meta.file_type().is_symlink() {
+                return Err(format!("zip entry passes through a symlink: {name}"));
             }
-        }
-        if resolved != base && !resolved.starts_with(&base) {
-            return Err(format!(
-                "zip entry escapes target directory: {entry_name:?}"
-            ));
+            let must_be_dir = i < last || item.dir;
+            if must_be_dir != meta.is_dir() {
+                return Err(format!("zip entry conflicts with an existing file: {name}"));
+            }
         }
     }
     Ok(())
@@ -1829,6 +1918,105 @@ mod tests {
             std::fs::read(target.join("sub/dir/file.txt")).unwrap(),
             b"nested"
         );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn extract_session_zip_hoists_a_single_wrapping_folder() {
+        let dir = temp_dir("extract-wrapped");
+        let target = dir.join("profile");
+        let data = write_zip(&[("reddit-session/Default/Network/Cookies", b"c")]);
+        extract_session_zip(&data, &target).unwrap();
+        assert_eq!(
+            std::fs::read(target.join("Default/Network/Cookies")).unwrap(),
+            b"c"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_wrapped_zip_hoists_even_over_an_existing_default() {
+        let dir = temp_dir("extract-wrapped-existing");
+        let target = dir.join("profile");
+        std::fs::create_dir_all(target.join("Default")).unwrap();
+        std::fs::write(target.join("Default/old"), b"old").unwrap();
+        let data = write_zip(&[("p/Default/new", b"new")]);
+        extract_session_zip(&data, &target).unwrap();
+        assert_eq!(std::fs::read(target.join("Default/new")).unwrap(), b"new");
+        assert!(!target.join("p").exists());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn backslash_entries_and_two_top_folders_are_planned_canonically() {
+        let dir = temp_dir("extract-canon");
+        let wrapped = dir.join("a");
+        extract_session_zip(&write_zip(&[("p\\Default\\c", b"1")]), &wrapped).unwrap();
+        assert_eq!(std::fs::read(wrapped.join("Default/c")).unwrap(), b"1");
+        let two = dir.join("b");
+        extract_session_zip(&write_zip(&[("x/a", b"1"), ("y/b", b"2")]), &two).unwrap();
+        assert!(two.join("x/a").is_file() && two.join("y/b").is_file());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn entries_escaping_after_the_wrapper_is_stripped_are_rejected_untouched() {
+        let dir = temp_dir("extract-escape");
+        for bad in [
+            "w/../../x",
+            "w/a/../../../x",
+            "/abs/x",
+            "w\\..\\..\\x",
+            "C:/x",
+        ] {
+            let target = dir.join("profile");
+            let err = extract_session_zip(&write_zip(&[("w/ok", b"1"), (bad, b"2")]), &target)
+                .unwrap_err();
+            assert!(err.contains("escapes"), "{bad}: {err}");
+            assert!(!target.exists(), "{bad} left a destination behind");
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_planned_path_conflicting_with_the_destination_writes_nothing() {
+        let dir = temp_dir("extract-conflict");
+        let target = dir.join("profile");
+        std::fs::create_dir_all(target.join("Default/sub")).unwrap();
+        std::fs::write(target.join("Default/keep"), b"keep").unwrap();
+        // After stripping `w/`, `Default/sub` (a directory) would become a file.
+        let data = write_zip(&[("w/Default/new", b"n"), ("w/Default/sub", b"f")]);
+        assert!(extract_session_zip(&data, &target).is_err());
+        assert!(!target.join("Default/new").exists());
+        assert_eq!(std::fs::read(target.join("Default/keep")).unwrap(), b"keep");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_at_the_stripped_destination_is_rejected_before_any_write() {
+        let dir = temp_dir("extract-link");
+        let (target, outside) = (dir.join("profile"), dir.join("outside"));
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, target.join("Default")).unwrap();
+        let data = write_zip(&[("w/Default/Cookies", b"c"), ("w/other", b"o")]);
+        let err = extract_session_zip(&data, &target).unwrap_err();
+        assert!(err.contains("symlink"), "{err}");
+        assert!(!outside.join("Cookies").exists());
+        assert!(!target.join("other").exists());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_zip_with_too_many_entries_is_rejected_before_anything_is_written() {
+        let dir = temp_dir("extract-many");
+        let target = dir.join("profile");
+        let names: Vec<String> = (0..=MAX_ENTRIES).map(|i| format!("f{i}")).collect();
+        let entries: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), &b""[..])).collect();
+        let err = extract_session_zip(&write_zip(&entries), &target).unwrap_err();
+        assert!(err.contains("entries"), "{err}");
+        assert!(!target.exists());
         std::fs::remove_dir_all(&dir).ok();
     }
 

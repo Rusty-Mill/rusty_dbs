@@ -192,6 +192,7 @@ async fn secrets_import_rolls_back_when_the_env_entry_cannot_be_saved() {
     let mut left: Vec<_> = std::fs::read_dir(&captures)
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n != ".uploads" && n != ".staging")
         .collect();
     left.sort();
     assert_eq!(
@@ -216,7 +217,7 @@ async fn secrets_import_leaves_nothing_behind_on_a_failed_first_save() {
     )
     .await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(std::fs::read_dir(&captures).unwrap().count(), 0);
+    assert_no_leftovers(&captures);
 }
 
 #[cfg(unix)]
@@ -458,5 +459,21 @@ async fn secrets_name_the_source_to_sign_in_with_only_when_setup_is_on_and_captu
     assert_eq!(
         body["secrets"][0]["capture_source"],
         serde_json::Value::Null
+    );
+}
+
+/// The captures directory holds nothing but an empty upload directory.
+fn assert_no_leftovers(captures: &std::path::Path) {
+    let names: Vec<_> = std::fs::read_dir(captures)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert!(
+        names.iter().all(|n| n == ".uploads" || n == ".staging"),
+        "{names:?}"
+    );
+    assert_eq!(
+        std::fs::read_dir(captures.join(".uploads")).map_or(0, Iterator::count),
+        0
     );
 }
