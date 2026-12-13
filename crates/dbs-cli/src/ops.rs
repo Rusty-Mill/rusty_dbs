@@ -75,14 +75,15 @@ pub(super) fn cmd_verify(
 /// re-restoring the same bundle classifies every row as unchanged.
 /// `dbs import-db <old.db>`: merge an older dbs database into the live one.
 pub(super) fn cmd_import_db(config_path: &Path, path: &Path, dry_run: bool, json_out: bool) -> i32 {
-    // Validate the input before the live database is opened (or created).
-    if let Err(e) = dbs_core::check_import_source(path) {
-        return report_config_error(&e);
-    }
     let cfg = match load_config(config_path) {
         Ok(cfg) => cfg,
         Err(e) => return report_config_error(&e),
     };
+    // Validate the input (including "is not the live db") before the live
+    // database is opened, since opening can create, back up and migrate it.
+    if let Err(e) = dbs_core::check_import_source(path, Some(&cfg.database_location())) {
+        return report_config_error(&e);
+    }
     let mut storage = match SqliteStorage::open(&cfg.database_location()) {
         Ok(s) => s,
         Err(e) => return report_config_error(&e),

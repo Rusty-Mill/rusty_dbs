@@ -51,8 +51,9 @@ fn sql_err(what: &str, e: rusqlite::Error) -> DbsError {
     DbsError::Storage(format!("import-db: {what}: {e}"))
 }
 
-/// Cheap input validation: an existing regular file with an SQLite header.
-pub fn check_source(path: &Path) -> Result<(), DbsError> {
+/// Cheap input validation: an existing regular file with an SQLite header
+/// that is not the live database (`live`, when it is a file path).
+pub fn check_source(path: &Path, live: Option<&str>) -> Result<(), DbsError> {
     use std::io::Read;
     let shown = path.display();
     let meta = std::fs::metadata(path).map_err(|e| cfg_err(format!("cannot read {shown}: {e}")))?;
@@ -64,6 +65,9 @@ pub fn check_source(path: &Path) -> Result<(), DbsError> {
         std::fs::File::open(path).map_err(|e| cfg_err(format!("cannot read {shown}: {e}")))?;
     if file.read_exact(&mut head).is_err() || &head != SQLITE_MAGIC {
         return Err(cfg_err(format!("{shown} is not a SQLite database file")));
+    }
+    if live.is_some_and(|p| same_file(Path::new(p), path)) {
+        return Err(cfg_err(format!("{shown} is the live database itself")));
     }
     Ok(())
 }
@@ -125,6 +129,17 @@ fn prepare_copy(src: &Path, dest: &Path) -> Result<i64, DbsError> {
         )));
     }
     migrations::migrate(&mut copy)?;
+    // quick_check ignores foreign keys; a dangling reference would make the
+    // merge silently drop rows, so reject it up front.
+    let dangling = copy
+        .prepare("PRAGMA foreign_key_check")
+        .and_then(|mut s| s.exists([]))
+        .map_err(bad)?;
+    if dangling {
+        return Err(cfg_err(format!(
+            "{shown} has rows with dangling references (foreign_key_check failed); refusing a partial import"
+        )));
+    }
     Ok(version)
 }
 
@@ -138,13 +153,7 @@ pub fn import_db(
     source: &Path,
     dry_run: bool,
 ) -> Result<ImportReport, DbsError> {
-    check_source(source)?;
-    if live.path().is_some_and(|p| same_file(Path::new(p), source)) {
-        return Err(cfg_err(format!(
-            "{} is the live database itself",
-            source.display()
-        )));
-    }
+    check_source(source, live.path())?;
     let tmp = TempDir::new()?;
     let copy = tmp.0.join("old.sqlite3");
     let version = prepare_copy(source, &copy)?;
@@ -538,6 +547,23 @@ mod tests {
             assert!(err.contains(needle), "{path:?}: {err}");
         }
         assert_eq!(n(&live, "items"), 1);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn dangling_references_are_rejected_not_silently_dropped() {
+        let dir = tmp("fk");
+        let old = dir.join("old.db");
+        let conn = fixture(&old, true);
+        seed(&conn, "rss", &["a"]);
+        conn.pragma_update(None, "foreign_keys", "OFF").unwrap();
+        conn.execute("UPDATE item_revisions SET captured_run_id = 99", [])
+            .unwrap();
+        drop(conn);
+        let mut live = live_db(&dir);
+        let err = import_db(&mut live, &old, false).unwrap_err().to_string();
+        assert!(err.contains("dangling"), "{err}");
+        assert_eq!(n(&live, "items"), 0);
         std::fs::remove_dir_all(&dir).ok();
     }
 
