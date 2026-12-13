@@ -84,11 +84,14 @@ pub(super) fn cmd_import_db(config_path: &Path, path: &Path, dry_run: bool, json
     if let Err(e) = dbs_core::check_import_source(path, Some(&cfg.database_location())) {
         return report_config_error(&e);
     }
-    let mut storage = match SqliteStorage::open(&cfg.database_location()) {
-        Ok(s) => s,
-        Err(e) => return report_config_error(&e),
+    let location = cfg.database_location();
+    let result = if dry_run {
+        // Never opens the live database: it would create/migrate it.
+        dbs_core::preview_import(&location, path)
+    } else {
+        SqliteStorage::open(&location).and_then(|mut s| s.import_db(path, false))
     };
-    let r = match storage.import_db(path, dry_run) {
+    let r = match result {
         Ok(r) => r,
         Err(e) => return report_config_error(&e),
     };

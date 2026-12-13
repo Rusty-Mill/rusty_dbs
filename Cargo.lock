@@ -462,6 +462,7 @@ dependencies = [
  "dbs-research",
  "dbs-web",
  "jiff",
+ "rusqlite",
  "serde_json",
  "tokio",
 ]

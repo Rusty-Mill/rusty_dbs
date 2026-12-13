@@ -143,6 +143,27 @@ fn prepare_copy(src: &Path, dest: &Path) -> Result<i64, DbsError> {
     Ok(version)
 }
 
+/// Dry-run entry point: runs the import against a throwaway snapshot of the
+/// live database (or a fresh one if it doesn't exist yet), opened the same
+/// way the real import opens it, so nothing at `live` is created, migrated,
+/// backed up or otherwise touched.
+pub fn preview(live: &str, source: &Path) -> Result<ImportReport, DbsError> {
+    check_source(source, Some(live))?;
+    let tmp = TempDir::new()?;
+    let snap = tmp.0.join("live.sqlite3");
+    let snap_str = snap
+        .to_str()
+        .ok_or_else(|| DbsError::Storage("import-db: non-UTF-8 temp path".into()))?;
+    let in_memory = live.is_empty() || live.starts_with(':') || live.starts_with("file:");
+    if !in_memory && Path::new(live).exists() {
+        let bad = |e: rusqlite::Error| sql_err("snapshot live database", e);
+        let ro =
+            Connection::open_with_flags(live, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(bad)?;
+        ro.execute("VACUUM INTO ?1", [snap_str]).map_err(bad)?;
+    }
+    crate::storage::sqlite_storage::SqliteStorage::open(snap_str)?.import_db(source, true)
+}
+
 fn same_file(a: &Path, b: &Path) -> bool {
     matches!((a.canonicalize(), b.canonicalize()), (Ok(x), Ok(y)) if x == y)
 }
@@ -509,6 +530,37 @@ mod tests {
             },
             real
         );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn preview_leaves_missing_and_older_destinations_untouched() {
+        let dir = tmp("preview");
+        let old = dir.join("old.db");
+        seed(&fixture(&old, true), "rss", &["a", "b"]);
+        let snapshot = |d: &Path| {
+            let mut v: Vec<_> = std::fs::read_dir(d)
+                .unwrap()
+                .map(|e| {
+                    let p = e.unwrap().path();
+                    (p.clone(), std::fs::read(&p).unwrap())
+                })
+                .collect();
+            v.sort();
+            v
+        };
+        // Missing destination (and missing parent): nothing may be created.
+        let missing = dir.join("nested").join("live.sqlite3");
+        let r = preview(missing.to_str().unwrap(), &old).unwrap();
+        assert_eq!((r.dry_run, r.items_added), (true, 2));
+        assert!(!dir.join("nested").exists());
+        // Older (v1) destination: bytes, sidecars and backups all unchanged.
+        let live = dir.join("live.sqlite3");
+        drop(fixture(&live, true));
+        let before = snapshot(&dir);
+        let r = preview(live.to_str().unwrap(), &old).unwrap();
+        assert_eq!(r.items_added, 2);
+        assert_eq!(snapshot(&dir), before);
         std::fs::remove_dir_all(&dir).ok();
     }
 

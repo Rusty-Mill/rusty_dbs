@@ -35,6 +35,8 @@ tokio = { version = "1", features = ["rt-multi-thread"] }
 # (CARGO_BIN_EXE_dbs-connector-raindrop) to exercise issue #160's real
 # discovery against, instead of only ever finding nothing.
 dbs-connector-raindrop = { path = "../dbs-connector-raindrop" }
+# Test-only: hand-built v1 fixture databases for import_db.rs (already a dbs-core dep).
+rusqlite = { version = "0.43", features = ["bundled"] }
 
 [lints]
 workspace = true
