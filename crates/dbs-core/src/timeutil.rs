@@ -20,7 +20,9 @@ use jiff::{
 /// `datetime.isoformat()` for the whole-second case).
 pub fn iso_z(ts: Timestamp) -> String {
     let base = ts.strftime("%Y-%m-%dT%H:%M:%S");
-    let ns = ts.subsec_nanosecond();
+    // The calendar nanosecond is non-negative; `Timestamp::subsec_nanosecond`
+    // is signed (negative before the epoch) and would not match `strftime`.
+    let ns = ts.to_zoned_datetime(TimeZone::UTC).subsec_nanosecond();
     match ns {
         0 => format!("{base}Z"),
         n if n % 1_000_000 == 0 => format!("{base}.{:03}Z", n / 1_000_000),
@@ -93,6 +95,15 @@ mod tests {
         assert_eq!(iso_z(at(500_000_000)), "2024-01-01T00:00:00.500Z");
         assert_eq!(iso_z(at(1_000)), "2024-01-01T00:00:00.000001Z");
         assert_eq!(iso_z(at(1)), "2024-01-01T00:00:00.000000001Z");
+    }
+
+    #[test]
+    fn iso_z_formats_pre_epoch_fractions_and_round_trips() {
+        let before = Timestamp::new(-1, 500_000_000).unwrap();
+        assert_eq!(iso_z(before), "1969-12-31T23:59:59.500Z");
+        let half_before = Timestamp::new(0, -500_000_000).unwrap();
+        assert_eq!(iso_z(half_before), "1969-12-31T23:59:59.500Z");
+        assert_eq!(parse_iso(Some(&iso_z(before))), Some(before));
     }
 
     #[test]
