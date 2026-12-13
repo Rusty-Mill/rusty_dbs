@@ -66,8 +66,10 @@ pub fn check_source(path: &Path, live: Option<&str>) -> Result<(), DbsError> {
     if file.read_exact(&mut head).is_err() || &head != SQLITE_MAGIC {
         return Err(cfg_err(format!("{shown} is not a SQLite database file")));
     }
-    if live.is_some_and(|p| same_file(Path::new(p), path)) {
-        return Err(cfg_err(format!("{shown} is the live database itself")));
+    if let Some(live) = live {
+        if is_live_database(live, path)? {
+            return Err(cfg_err(format!("{shown} is the live database itself")));
+        }
     }
     Ok(())
 }
@@ -164,8 +166,42 @@ pub fn preview(live: &str, source: &Path) -> Result<ImportReport, DbsError> {
     crate::storage::sqlite_storage::SqliteStorage::open(snap_str)?.import_db(source, true)
 }
 
-fn same_file(a: &Path, b: &Path) -> bool {
-    matches!((a.canonicalize(), b.canonicalize()), (Ok(x), Ok(y)) if x == y)
+/// Whether `source` is the file the live database opens, by file identity
+/// (device + inode on Unix, so hard links and symlinks count) of the same
+/// resolved path the normal opener uses. A destination that does not exist
+/// yet cannot be the source; any other failure to inspect it fails closed.
+/// Off Unix there is no stable std file id, so canonical paths are compared.
+fn is_live_database(live: &str, source: &Path) -> Result<bool, DbsError> {
+    if live.is_empty() || live.starts_with(':') || live.starts_with("file:") {
+        return Ok(false);
+    }
+    let live = PathBuf::from(crate::storage::sqlite::shellexpand_home(live));
+    let live_meta = match std::fs::metadata(&live) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => {
+            return Err(cfg_err(format!(
+                "cannot establish whether {} is the live database ({}): {e}",
+                source.display(),
+                live.display()
+            )))
+        }
+    };
+    let src_meta = std::fs::metadata(source)
+        .map_err(|e| cfg_err(format!("cannot read {}: {e}", source.display())))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Ok((live_meta.dev(), live_meta.ino()) == (src_meta.dev(), src_meta.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (live_meta, src_meta);
+        match (live.canonicalize(), source.canonicalize()) {
+            (Ok(a), Ok(b)) => Ok(a == b),
+            _ => Err(cfg_err("cannot establish file identity".to_string())),
+        }
+    }
 }
 
 /// Imports `source` into `live`. With `dry_run` nothing is written.
@@ -616,6 +652,42 @@ mod tests {
         let err = import_db(&mut live, &old, false).unwrap_err().to_string();
         assert!(err.contains("dangling"), "{err}");
         assert_eq!(n(&live, "items"), 0);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hard_links_and_symlinks_to_the_live_database_are_refused() {
+        let dir = tmp("identity");
+        let mut live = live_db(&dir);
+        let live_path = dir.join("live.sqlite3");
+        let hard = dir.join("hard.db");
+        std::fs::hard_link(&live_path, &hard).unwrap();
+        let sym = dir.join("sym.db");
+        std::os::unix::fs::symlink(&live_path, &sym).unwrap();
+        let live_str = live_path.to_str().unwrap();
+        for alias in [&hard, &sym] {
+            for err in [
+                import_db(&mut live, alias, false).unwrap_err(),
+                preview(live_str, alias).unwrap_err(),
+                check_source(alias, Some(live_str)).unwrap_err(),
+            ] {
+                assert!(err.to_string().contains("live database itself"), "{err}");
+            }
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn uninspectable_destination_fails_closed() {
+        let dir = tmp("failclosed");
+        let old = dir.join("old.db");
+        seed(&fixture(&old, true), "rss", &["a"]);
+        // `<file>/live.db`: stat fails with ENOTDIR, not NotFound.
+        let bogus = old.join("live.db");
+        let err = check_source(&old, Some(bogus.to_str().unwrap())).unwrap_err();
+        assert!(err.to_string().contains("cannot establish"), "{err}");
         std::fs::remove_dir_all(&dir).ok();
     }
 

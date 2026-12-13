@@ -208,3 +208,24 @@ fn missing_or_corrupt_source_is_a_config_error_and_creates_nothing() {
     assert_eq!(tree(&dir), before);
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[cfg(unix)]
+#[test]
+fn a_hard_link_to_the_configured_database_is_refused_and_leaves_it_untouched() {
+    let dir = temp_dir("hardlink");
+    config(&dir);
+    std::fs::create_dir_all(dir.join("data")).unwrap();
+    v1_db(&dir.join("data/dbs.sqlite3"));
+    let alias = dir.join("alias.db");
+    std::fs::hard_link(dir.join("data/dbs.sqlite3"), &alias).unwrap();
+    let before = tree(&dir);
+    for extra in [None, Some("--dry-run")] {
+        let mut args = vec![alias.to_str().unwrap()];
+        args.extend(extra);
+        let out = run(&dir, &args);
+        assert_eq!(out.status.code(), Some(4), "{out:?}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("live database itself"));
+    }
+    assert_eq!(tree(&dir), before);
+    std::fs::remove_dir_all(&dir).ok();
+}
