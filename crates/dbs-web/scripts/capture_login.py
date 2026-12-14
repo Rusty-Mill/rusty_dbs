@@ -17,6 +17,10 @@ every second while the window is open, because nothing can be read
 once it has closed. If `timeout_secs` passes first, the browser is
 closed and the session saved as it was.
 
+A Chrome or Edge whose enterprise policy disallows developer tools is
+skipped: it opens a window but never shows Playwright a tab, so the
+launch would only return once the person closed it.
+
 Remote mode (a fifth argument, `remote`): the browser runs headless and the
 person drives it from the web UI. Each screencast frame is printed as a
 `\x01F <base64 jpeg>` line, and the person's input arrives on stdin as one
@@ -33,6 +37,7 @@ started (the caller installs Playwright's Chromium and tries again).
 """
 
 import json
+import os
 import queue
 import shutil
 import sys
@@ -54,6 +59,46 @@ FRAME_PREFIX = "\x01F "
 # real Chromium: a 40 ms loop capped an animating page at ~23 fps and added
 # up to 40 ms to each input; 20 ms roughly doubles the frame ceiling.
 LOOP_MS = 20
+# How long an installed browser gets to show Playwright its first tab.
+INSTALLED_LAUNCH_TIMEOUT_MS = 30_000
+# How long closing the browser, or Playwright itself, may take.
+CLOSE_TIMEOUT = 10.0
+# Where each installed browser's enterprise policies live on Windows.
+POLICY_KEYS = {
+    "chrome": r"SOFTWARE\Policies\Google\Chrome",
+    "msedge": r"SOFTWARE\Policies\Microsoft\Edge",
+}
+
+
+def devtools_blocked(channel: "str | None") -> bool:
+    """Whether policy forbids developer tools (value 2) in `channel`."""
+    if sys.platform != "win32" or channel not in POLICY_KEYS:
+        return False
+    import winreg
+
+    for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+        try:
+            with winreg.OpenKey(hive, POLICY_KEYS[channel]) as key:
+                return winreg.QueryValueEx(key, "DeveloperToolsAvailability")[0] == 2
+        except OSError:  # no policy in this hive
+            pass
+    return False
+
+
+def bounded(call, on_hang) -> None:
+    """Runs `call`, ignoring its errors. If it has not returned after
+    `CLOSE_TIMEOUT` seconds, `on_hang` runs on another thread and must end
+    the process: Playwright's sync API can't be interrupted or used from
+    there."""
+    timer = threading.Timer(CLOSE_TIMEOUT, on_hang)
+    timer.daemon = True
+    timer.start()
+    try:
+        call()
+    except Exception:  # noqa: BLE001 - already closed
+        pass
+    finally:
+        timer.cancel()
 
 
 def sandbox_off_args(headless: bool, platform: str = sys.platform) -> list:
@@ -110,6 +155,12 @@ def launch(pw, profile: Path, channels: list, headless: bool = False):
     """The first browser in `channels` that starts (None = bundled)."""
     errors = []
     for channel in channels:
+        if devtools_blocked(channel):
+            print(
+                f"Not using {channel}: its enterprise policy disallows developer tools.",
+                flush=True,
+            )
+            continue
         kwargs = dict(
             user_data_dir=str(profile),
             headless=headless,
@@ -122,6 +173,8 @@ def launch(pw, profile: Path, channels: list, headless: bool = False):
             kwargs["no_viewport"] = True
         if channel:
             kwargs["channel"] = channel
+        if channel in POLICY_KEYS:
+            kwargs["timeout"] = INSTALLED_LAUNCH_TIMEOUT_MS
         context = None
         try:
             context = pw.chromium.launch_persistent_context(**kwargs)
@@ -129,7 +182,9 @@ def launch(pw, profile: Path, channels: list, headless: bool = False):
             return context
         except Exception as e:  # noqa: BLE001 - try the next browser
             errors.append(f"{channel or 'Playwright Chromium'}: {failure_line(e)}")
-            close_quietly(context)
+            # Closing a browser that died during the launch never returns.
+            if type(e).__name__ != "TargetClosedError":
+                close_quietly(context)
     print("could not start a browser: " + "; ".join(errors), file=sys.stderr)
     sys.exit(NO_BROWSER_EXIT)
 
@@ -162,8 +217,10 @@ def snapshot(context) -> dict:
     return {"cookies": context.cookies(), "origins": list(origins.values())}
 
 
-def wait_for_close(context, timeout: float):
-    """The context's last session snapshot before the window closed."""
+def wait_for_close(context, timeout: float, on_hang):
+    """The context's last session snapshot before the window closed.
+
+    `on_hang(snapshot)` ends the process if closing the browser hangs."""
     state = None
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -176,10 +233,7 @@ def wait_for_close(context, timeout: float):
         time.sleep(1)
     else:
         print("Timed out waiting; saving the session as it is now.", flush=True)
-    try:
-        context.close()
-    except Exception:  # noqa: BLE001 - already closed
-        pass
+    bounded(context.close, lambda: on_hang(state))
     return state
 
 
@@ -349,8 +403,34 @@ def main() -> None:
         channels = ["chrome", "msedge", None]
     if remote:  # headless: "chromium" is Playwright's full browser in new headless mode
         channels = ["chromium"]
+    state, verified = None, False
+
+    def abandon(last=None):
+        """The browser or Playwright did not close: keep what was read and
+        exit. The driver then loses its pipe and takes the browser with it."""
+        code = 1
+        try:
+            kept = last or state
+            if session and verified:
+                code = 0
+            elif not session and kept and signed_in(kept["cookies"], login_cookie):
+                save(out, kept)
+                code = 0
+            else:
+                print("capture failed: the browser did not close; nothing saved", file=sys.stderr)
+            if not session:
+                shutil.rmtree(profile, ignore_errors=True)
+        except Exception as e:  # noqa: BLE001 - one clean line, then exit
+            print(f"capture failed: {failure_line(e)}", file=sys.stderr)
+        finally:
+            sys.stdout.flush()
+            sys.stderr.flush()
+            os._exit(code)
+
     try:
-        with sync_playwright() as pw:
+        manager = sync_playwright()
+        pw = manager.start()
+        try:
             context = launch(pw, profile, channels, headless=remote)
             page = context.pages[0] if context.pages else context.new_page()
             open_login_page(page, login_url, remote)
@@ -366,7 +446,7 @@ def main() -> None:
                     "window to save the login.",
                     flush=True,
                 )
-                state = wait_for_close(context, float(timeout))
+                state = wait_for_close(context, float(timeout), abandon)
             if state and not signed_in(state["cookies"], login_cookie):
                 print(
                     "not signed in: the browser has no login cookie yet. Finish signing in "
@@ -387,7 +467,10 @@ def main() -> None:
                         file=sys.stderr,
                     )
                     sys.exit(1)
+                verified = True
                 print(f"Saved the browser profile with {len(kept)} cookies.", flush=True)
+        finally:
+            bounded(pw.stop, abandon)
     finally:
         if not session:
             shutil.rmtree(profile, ignore_errors=True)
@@ -400,6 +483,10 @@ def main() -> None:
     if state is None:
         print("the browser closed before the page could be read", file=sys.stderr)
         sys.exit(1)
+    save(out, state)
+
+
+def save(out: Path, state: dict) -> None:
     out.write_text(json.dumps(state), encoding="utf-8")
     print(f"Saved {len(state.get('cookies', []))} cookies.", flush=True)
 
