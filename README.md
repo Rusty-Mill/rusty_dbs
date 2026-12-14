@@ -120,11 +120,11 @@ each.
 
 ### Reddit login and captchas
 
-Reddit often loops its captcha for the headless browser behind "Sign in here",
-because it runs on a server (datacenter IP, no real device). If that happens, log
-in on a desktop instead: run `dbs capture reddit` on a computer with a screen (or
-zip a Chromium profile you logged in with), then Import the `.zip` on the API keys
-page (`REDDIT_SESSION_DIR`).
+"Sign in here" runs a headless browser on the server, and some sites may challenge
+that with a captcha. If that happens for Reddit, run `dbs capture reddit` on a
+computer with a screen, then Import the `.zip` it writes on the API keys page
+(`REDDIT_SESSION_DIR`). Don't zip an everyday browser profile: it can hold
+sessions for unrelated sites.
 
 ### Ebook libraries
 
