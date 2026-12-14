@@ -128,6 +128,16 @@ impl SqliteStorage {
     /// the reference's `_ensure_fts`. External-content table + triggers
     /// keep the index in sync with every write path; the backfill runs
     /// once (index empty, `items` not).
+    /// Merges another dbs database file into this one; see
+    /// [`crate::import_db`].
+    pub fn import_db(
+        &mut self,
+        source: &Path,
+        dry_run: bool,
+    ) -> Result<crate::import_db::ImportReport, DbsError> {
+        crate::import_db::import_db(&mut self.conn, source, dry_run)
+    }
+
     fn ensure_fts(&mut self) -> Result<bool, DbsError> {
         let existed: bool = self
             .conn

@@ -11,6 +11,15 @@ yet, so everything so far is under Unreleased.
 ## [Unreleased]
 
 ### Added
+- **`dbs import-db <old.db> [--dry-run] [--json]`**: merges an older dbs database (schema v1 or
+  later) into the live one. The file is opened read-only and a temp copy is migrated, so the
+  original is never modified. Sources match by name, runs by (source, start, mode) and items by
+  (source, external_id); re-running is a no-op and existing live items win. Secrets, cursors and
+  locks are not imported. Core logic in `dbs_core::import_db`. The live database is refused as a
+  source by file identity (hard links and symlinks included) before anything is opened for writing,
+  and `--dry-run` runs on a snapshot of the destination so it writes nothing. **Limitation:** Unix only. Off Unix there is no stable file id in std, so
+  the command refuses to run (even for a not-yet-existing destination); the non-Unix tests are
+  not run by CI.
 - **`dbs books check-bundle`** (phase 5c of the Library port): checks a Humble Bundle books
   bundle (`<url>`, or `--active` for everything on sale, with `--exclude TERM`) against the books
   you hold, before buying. Public pages only, no sign-in; fiction/comic titles hidden unless
