@@ -26,13 +26,18 @@ No prebuilt binaries are published yet; build from source (needs a Rust toolchai
 `dbs capture` also needs the connector for the site, which `dbs` finds on `PATH`:
 
 ```bash
-cargo install --git https://github.com/baileyrd/rusty_dbs dbs-cli dbs-connector-reddit   # dbs + the Reddit connector
+cargo install --git https://github.com/baileyrd/rusty_dbs dbs-cli \
+  dbs-connector-raindrop dbs-connector-reddit dbs-connector-youtube dbs-connector-library
 dbs init                    # writes dbs.toml with the sources enabled
 dbs capture <source-name>   # log in on your own computer, then Import the file in the web UI
 ```
 
-Swap `dbs-connector-reddit` for the connector you need (`dbs-connector-<type>`),
-and enable that source in `dbs.toml` before capturing.
+`cargo install` installs only the crates you name, each into `~/.cargo/bin`
+(`%USERPROFILE%\.cargo\bin` on Windows). Add any other connector you need as
+`dbs-connector-<type>` (e.g. `dbs-connector-github`) and enable that source in
+`dbs.toml` before capturing. `dbs connectors list -v` shows which connector
+binaries were found and where; a connector that is not listed is not installed
+or not on `PATH`.
 
 ## Quickstart: Raindrop, Reddit, YouTube
 
