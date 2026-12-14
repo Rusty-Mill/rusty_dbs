@@ -400,6 +400,7 @@ fn merge(live: &mut Connection, dry_run: bool, version: i64) -> Result<ImportRep
 }
 
 #[cfg(test)]
+#[cfg(unix)]
 mod tests {
     use super::*;
     use crate::storage::sqlite::open_connection;
@@ -719,6 +720,49 @@ mod tests {
         let err = import_db(&mut live, &old, false).unwrap_err().to_string();
         assert!(err.contains("different type"), "{err}");
         assert_eq!((n(&live, "items"), n(&live, "sync_runs")), (1, 1));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}
+
+/// Off Unix an existing destination is refused (see `is_live_database`).
+/// Compiled and run only on non-Unix targets; CI is Linux-only, so these
+/// have not been executed by CI.
+#[cfg(test)]
+#[cfg(not(unix))]
+mod tests_non_unix {
+    use super::*;
+    use crate::storage::sqlite::open_connection;
+
+    #[test]
+    fn existing_destination_is_refused_before_any_write() {
+        let dir = std::env::temp_dir().join(format!("dbs_import_nonunix_{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(&dir).unwrap();
+        let live = dir.join("live.sqlite3");
+        drop(open_connection(live.to_str().unwrap()).unwrap());
+        let src = dir.join("src.sqlite3");
+        std::fs::copy(&live, &src).unwrap();
+        let snapshot = || {
+            let mut v: Vec<_> = std::fs::read_dir(&dir)
+                .unwrap()
+                .map(|e| {
+                    let p = e.unwrap().path();
+                    (p.clone(), std::fs::read(&p).unwrap())
+                })
+                .collect();
+            v.sort();
+            v
+        };
+        let before = snapshot();
+        let err = preview(live.to_str().unwrap(), &src)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("only checked on Unix"), "{err}");
+        let mut conn = Connection::open(&live).unwrap();
+        let err = import_db(&mut conn, &src, false).unwrap_err().to_string();
+        assert!(err.contains("only checked on Unix"), "{err}");
+        drop(conn);
+        assert_eq!(snapshot(), before, "db, sidecars or backups changed");
         std::fs::remove_dir_all(&dir).ok();
     }
 }

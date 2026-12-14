@@ -1,5 +1,6 @@
 //! `dbs import-db` end to end, with disposable databases only.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // test code
+#![cfg_attr(not(unix), allow(dead_code, unused_imports))]
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -103,6 +104,7 @@ fn items_in(db: &Path) -> i64 {
         .unwrap()
 }
 
+#[cfg(unix)]
 #[test]
 fn imports_into_a_fresh_database_then_rerun_adds_nothing() {
     let dir = temp_dir("fresh");
@@ -150,6 +152,7 @@ fn dry_run_leaves_a_missing_destination_missing() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+#[cfg(unix)]
 #[test]
 fn dry_run_leaves_an_older_destination_byte_identical_with_no_backup_or_sidecars() {
     let dir = temp_dir("dry-older");
@@ -173,6 +176,7 @@ fn dry_run_leaves_an_older_destination_byte_identical_with_no_backup_or_sidecars
     std::fs::remove_dir_all(&dir).ok();
 }
 
+#[cfg(unix)]
 #[test]
 fn importing_the_configured_database_itself_is_refused_and_leaves_it_untouched() {
     let dir = temp_dir("self");
@@ -227,5 +231,29 @@ fn a_hard_link_to_the_configured_database_is_refused_and_leaves_it_untouched() {
         assert!(String::from_utf8_lossy(&out.stderr).contains("live database itself"));
     }
     assert_eq!(tree(&dir), before);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Off Unix an existing configured database is refused before any write
+/// (file identity cannot be established). Only compiled on non-Unix
+/// targets; CI is Linux-only, so this has not been executed by CI.
+#[cfg(not(unix))]
+#[test]
+fn existing_destination_is_refused_before_writes_off_unix() {
+    let dir = temp_dir("non-unix");
+    config(&dir);
+    std::fs::create_dir_all(dir.join("data")).unwrap();
+    v1_db(&dir.join("data/dbs.sqlite3"));
+    let old = dir.join("old.db");
+    v1_db(&old);
+    let before = tree(&dir);
+    for extra in [None, Some("--dry-run")] {
+        let mut args = vec![old.to_str().unwrap()];
+        args.extend(extra);
+        let out = run(&dir, &args);
+        assert_eq!(out.status.code(), Some(4), "{out:?}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("only checked on Unix"));
+    }
+    assert_eq!(tree(&dir), before, "bytes, backups or sidecars changed");
     std::fs::remove_dir_all(&dir).ok();
 }

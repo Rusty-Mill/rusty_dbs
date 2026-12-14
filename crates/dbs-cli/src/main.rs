@@ -324,6 +324,9 @@ enum Command {
         json_out: bool,
     },
     /// Merge another dbs database file (any schema version) into this one.
+    ///
+    /// Off Unix, importing into an already-existing database is refused
+    /// (file identity cannot be checked there); Unix is fully supported.
     ImportDb {
         /// The old `.db`/`.sqlite3` file; opened read-only, never modified.
         path: PathBuf,
