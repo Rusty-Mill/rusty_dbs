@@ -262,6 +262,9 @@ pub(super) fn cmd_connectors_list(config_path: &Path, json_out: bool, verbose: b
         };
         println!("{:<14} {:<22} [{tag}]", i.type_, i.display_name);
     }
+    if verbose {
+        print_discovery(&cfg);
+    }
     let report = service.registry.report();
     if verbose && !report.failures.is_empty() {
         println!("\nLoad failures:");
@@ -276,6 +279,26 @@ pub(super) fn cmd_connectors_list(config_path: &Path, json_out: bool, verbose: b
         }
     }
     0
+}
+
+/// `connectors list -v`: where connector binaries were looked for and which
+/// `dbs-connector-*` files were found, so a missing connector is diagnosable
+/// (not built, not installed, or in a directory that is not on `PATH`).
+fn print_discovery(cfg: &Config) {
+    let dirs = dbs_core::connector_search_dirs(cfg);
+    let found = dbs_core::scan_connector_candidates(&dirs);
+    println!("\nConnector binaries found ({}):", found.len());
+    for c in &found {
+        println!("  {}", c.command.display());
+    }
+    match cfg.connectors_dir_path() {
+        Some(d) => println!("connectors_dir: {} (searched before PATH)", d.display()),
+        None => println!("connectors_dir: not set (searching PATH only)"),
+    }
+    println!(
+        "Missing one? Build or install it (`cargo build --workspace`, or `cargo install \
+         --git <repo> dbs-connector-<type>`), then put its directory on PATH or set connectors_dir."
+    );
 }
 
 /// Mirrors the reference's `connectors describe`.
