@@ -170,7 +170,8 @@ pub fn preview(live: &str, source: &Path) -> Result<ImportReport, DbsError> {
 /// (device + inode on Unix, so hard links and symlinks count) of the same
 /// resolved path the normal opener uses. A destination that does not exist
 /// yet cannot be the source; any other failure to inspect it fails closed.
-/// Off Unix there is no stable std file id, so canonical paths are compared.
+/// Off Unix there is no stable std file id, so an existing destination fails
+/// closed (import-db is effectively Unix-only until one is added).
 fn is_live_database(live: &str, source: &Path) -> Result<bool, DbsError> {
     if live.is_empty() || live.starts_with(':') || live.starts_with("file:") {
         return Ok(false);
@@ -196,11 +197,15 @@ fn is_live_database(live: &str, source: &Path) -> Result<bool, DbsError> {
     }
     #[cfg(not(unix))]
     {
+        // std has no stable file id off Unix, and distinct paths (hard
+        // links, junctions, 8.3 names) can name one file: refuse rather
+        // than guess, before anything writable is opened.
         let _ = (live_meta, src_meta);
-        match (live.canonicalize(), source.canonicalize()) {
-            (Ok(a), Ok(b)) => Ok(a == b),
-            _ => Err(cfg_err("cannot establish file identity".to_string())),
-        }
+        Err(cfg_err(format!(
+            "cannot establish whether {} is the live database ({}): file identity is only checked on Unix",
+            source.display(),
+            live.display()
+        )))
     }
 }
 
@@ -666,6 +671,18 @@ mod tests {
         let sym = dir.join("sym.db");
         std::os::unix::fs::symlink(&live_path, &sym).unwrap();
         let live_str = live_path.to_str().unwrap();
+        let tree = |d: &Path| {
+            let mut v: Vec<_> = std::fs::read_dir(d)
+                .unwrap()
+                .map(|e| {
+                    let p = e.unwrap().path();
+                    (p.clone(), std::fs::read(&p).unwrap())
+                })
+                .collect();
+            v.sort();
+            v
+        };
+        let before = tree(&dir);
         for alias in [&hard, &sym] {
             for err in [
                 import_db(&mut live, alias, false).unwrap_err(),
@@ -675,6 +692,7 @@ mod tests {
                 assert!(err.to_string().contains("live database itself"), "{err}");
             }
         }
+        assert_eq!(tree(&dir), before, "db, sidecars or backups changed");
         std::fs::remove_dir_all(&dir).ok();
     }
 
