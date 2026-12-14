@@ -56,6 +56,56 @@ FRAME_PREFIX = "\x01F "
 LOOP_MS = 20
 
 
+def sandbox_off_args(headless: bool, platform: str = sys.platform) -> list:
+    """Default args to drop so a desktop browser keeps its sandbox.
+
+    Playwright adds `--no-sandbox` by default, which makes Chrome show an
+    "unsupported command-line flag" bar. A headed browser on Windows or macOS
+    runs fine sandboxed; headless (the server) and Linux (often root or in a
+    container) keep the default.
+    """
+    return [] if headless or platform.startswith("linux") else ["--no-sandbox"]
+
+
+def open_login_page(page, login_url: str, headless: bool = False) -> None:
+    """Navigates to the sign-in page.
+
+    Only the navigation committing is awaited (a slow page keeps loading).
+    On failure a headed window stays open so the person can type the
+    address; a headless browser has no address bar, so the failure propagates.
+    """
+    try:
+        page.goto(login_url, wait_until="commit", timeout=60_000)
+    except Exception as e:  # noqa: BLE001 - reported or handled below
+        if headless:
+            raise
+        print(
+            f"Could not open {login_url} ({failure_line(e)}); "
+            "type the address in the browser window yourself.",
+            flush=True,
+        )
+
+
+def ensure_page(context, wait: float = 5.0) -> None:
+    """Makes sure `context` has a page, giving the browser's own first tab a
+    moment to appear before opening one (a real Chrome can report no pages
+    yet, and opening one then fails if it is still starting or died)."""
+    deadline = time.monotonic() + wait
+    while not context.pages and time.monotonic() < deadline:
+        time.sleep(0.1)
+    if not context.pages:
+        context.new_page()
+
+
+def close_quietly(context) -> None:
+    """Closes a browser that failed to start properly, ignoring errors."""
+    try:
+        if context is not None:
+            context.close()
+    except Exception:  # noqa: BLE001 - already gone
+        pass
+
+
 def launch(pw, profile: Path, channels: list, headless: bool = False):
     """The first browser in `channels` that starts (None = bundled)."""
     errors = []
@@ -64,7 +114,7 @@ def launch(pw, profile: Path, channels: list, headless: bool = False):
             user_data_dir=str(profile),
             headless=headless,
             args=LAUNCH_ARGS,
-            ignore_default_args=IGNORE_DEFAULT_ARGS,
+            ignore_default_args=IGNORE_DEFAULT_ARGS + sandbox_off_args(headless),
         )
         if headless:
             kwargs["viewport"] = VIEWPORT
@@ -72,11 +122,14 @@ def launch(pw, profile: Path, channels: list, headless: bool = False):
             kwargs["no_viewport"] = True
         if channel:
             kwargs["channel"] = channel
+        context = None
         try:
-            return pw.chromium.launch_persistent_context(**kwargs)
+            context = pw.chromium.launch_persistent_context(**kwargs)
+            ensure_page(context)
+            return context
         except Exception as e:  # noqa: BLE001 - try the next browser
-            first_line = (str(e).strip().splitlines() or ["?"])[0]
-            errors.append(f"{channel or 'Playwright Chromium'}: {first_line}")
+            errors.append(f"{channel or 'Playwright Chromium'}: {failure_line(e)}")
+            close_quietly(context)
     print("could not start a browser: " + "; ".join(errors), file=sys.stderr)
     sys.exit(NO_BROWSER_EXIT)
 
@@ -300,7 +353,7 @@ def main() -> None:
         with sync_playwright() as pw:
             context = launch(pw, profile, channels, headless=remote)
             page = context.pages[0] if context.pages else context.new_page()
-            page.goto(login_url)
+            open_login_page(page, login_url, remote)
             if remote:
                 print("Browser ready. Sign in below, then press Save login.", flush=True)
                 state = wait_for_remote(context, float(timeout))

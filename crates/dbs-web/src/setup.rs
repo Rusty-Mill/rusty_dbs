@@ -2261,6 +2261,7 @@ mod tests {
 import runpy, sys
 ns = runpy.run_path(sys.argv[1])
 class C:
+    pages = [1]
     def clear_cookies(s): pass
     def add_cookies(s, c): pass
     def close(s): pass
@@ -2284,6 +2285,82 @@ print(ns['signed_in'](kept, 'rs'), ns['signed_in'](kept, ''), len(kept))
             String::from_utf8_lossy(&out.stderr)
         );
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "False True 1");
+    }
+
+    #[test]
+    fn a_failed_navigation_keeps_the_window_and_the_sandbox_bar_is_desktop_only() {
+        let probe = r#"
+import runpy, sys
+ns = runpy.run_path(sys.argv[1])
+class Page:
+    def goto(s, url, **k): raise RuntimeError("net::ERR_X\nBrowser logs:\n[pid=1][err] noise")
+ns['open_login_page'](Page(), 'https://e.test/')
+try:
+    ns['open_login_page'](Page(), 'https://e.test/', True)
+except RuntimeError:
+    print('raised')
+f = ns['sandbox_off_args']
+print(f(True, 'win32'), f(False, 'win32'), f(False, 'darwin'), f(False, 'linux'), f(True, 'darwin'))
+"#;
+        let script = concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/capture_login.py");
+        let Ok(out) = Command::new("python3")
+            .args(["-I", "-c", probe, script])
+            .output()
+        else {
+            return; // no Python here
+        };
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            text.contains("Could not open https://e.test/ (RuntimeError: net::ERR_X)"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("noise")
+                && text.contains("raised")
+                && text
+                    .trim_end()
+                    .ends_with("[] ['--no-sandbox'] ['--no-sandbox'] [] []"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn launch_falls_through_to_the_next_browser_when_one_dies_before_its_first_page() {
+        let probe = r#"
+import runpy, sys
+ns = runpy.run_path(sys.argv[1])
+class Dead:
+    pages = []
+    def new_page(s): raise RuntimeError("Target page, context or browser has been closed\n[pid=1][err] noise")
+    def close(s): pass
+class Ok:
+    pages = []
+    def new_page(s): s.pages.append(1)
+class B:
+    def launch_persistent_context(s, **k): return Dead() if k.get("channel") == "chrome" else Ok()
+class P: chromium = B()
+ns['time'].sleep = lambda _: None
+c = ns['launch'](P(), ns['Path']('/x'), ['chrome', None])
+print(type(c).__name__, len(c.pages))
+"#;
+        let script = concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/capture_login.py");
+        let Ok(out) = Command::new("python3")
+            .args(["-I", "-c", probe, script])
+            .output()
+        else {
+            return; // no Python here
+        };
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "Ok 1");
     }
 
     #[test]
