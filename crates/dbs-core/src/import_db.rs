@@ -170,13 +170,21 @@ pub fn preview(live: &str, source: &Path) -> Result<ImportReport, DbsError> {
 /// (device + inode on Unix, so hard links and symlinks count) of the same
 /// resolved path the normal opener uses. A destination that does not exist
 /// yet cannot be the source; any other failure to inspect it fails closed.
-/// Off Unix there is no stable std file id, so an existing destination fails
-/// closed (import-db is effectively Unix-only until one is added).
+/// Off Unix std has no stable file id, so a file destination is refused
+/// outright (existing or not: opening a new one would make it "existing"
+/// for the re-check), i.e. import-db is Unix-only.
 fn is_live_database(live: &str, source: &Path) -> Result<bool, DbsError> {
     if live.is_empty() || live.starts_with(':') || live.starts_with("file:") {
         return Ok(false);
     }
     let live = PathBuf::from(crate::storage::sqlite::shellexpand_home(live));
+    #[cfg(not(unix))]
+    return Err(cfg_err(format!(
+        "import-db is only supported on Unix: cannot establish whether {} is the live database ({})",
+        source.display(),
+        live.display()
+    )));
+    #[cfg(unix)]
     let live_meta = match std::fs::metadata(&live) {
         Ok(m) => m,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
@@ -188,24 +196,12 @@ fn is_live_database(live: &str, source: &Path) -> Result<bool, DbsError> {
             )))
         }
     };
-    let src_meta = std::fs::metadata(source)
-        .map_err(|e| cfg_err(format!("cannot read {}: {e}", source.display())))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
+        let src_meta = std::fs::metadata(source)
+            .map_err(|e| cfg_err(format!("cannot read {}: {e}", source.display())))?;
         Ok((live_meta.dev(), live_meta.ino()) == (src_meta.dev(), src_meta.ino()))
-    }
-    #[cfg(not(unix))]
-    {
-        // std has no stable file id off Unix, and distinct paths (hard
-        // links, junctions, 8.3 names) can name one file: refuse rather
-        // than guess, before anything writable is opened.
-        let _ = (live_meta, src_meta);
-        Err(cfg_err(format!(
-            "cannot establish whether {} is the live database ({}): file identity is only checked on Unix",
-            source.display(),
-            live.display()
-        )))
     }
 }
 
@@ -724,7 +720,7 @@ mod tests {
     }
 }
 
-/// Off Unix an existing destination is refused (see `is_live_database`).
+/// Off Unix import-db is refused outright (see `is_live_database`).
 /// Compiled and run only on non-Unix targets; CI is Linux-only, so these
 /// have not been executed by CI.
 #[cfg(test)]
@@ -732,6 +728,22 @@ mod tests {
 mod tests_non_unix {
     use super::*;
     use crate::storage::sqlite::open_connection;
+
+    #[test]
+    fn import_is_refused_before_any_write_even_for_a_missing_destination() {
+        let dir = std::env::temp_dir().join(format!("dbs_import_nonunix2_{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("src.sqlite3");
+        drop(open_connection(src.to_str().unwrap()).unwrap());
+        let missing = dir.join("nested").join("live.sqlite3");
+        let err = preview(missing.to_str().unwrap(), &src)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("only supported on Unix"), "{err}");
+        assert!(!dir.join("nested").exists());
+        std::fs::remove_dir_all(&dir).ok();
+    }
 
     #[test]
     fn existing_destination_is_refused_before_any_write() {
@@ -757,10 +769,10 @@ mod tests_non_unix {
         let err = preview(live.to_str().unwrap(), &src)
             .unwrap_err()
             .to_string();
-        assert!(err.contains("only checked on Unix"), "{err}");
+        assert!(err.contains("only supported on Unix"), "{err}");
         let mut conn = Connection::open(&live).unwrap();
         let err = import_db(&mut conn, &src, false).unwrap_err().to_string();
-        assert!(err.contains("only checked on Unix"), "{err}");
+        assert!(err.contains("only supported on Unix"), "{err}");
         drop(conn);
         assert_eq!(snapshot(), before, "db, sidecars or backups changed");
         std::fs::remove_dir_all(&dir).ok();

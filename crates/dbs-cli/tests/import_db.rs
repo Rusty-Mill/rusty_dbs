@@ -234,8 +234,8 @@ fn a_hard_link_to_the_configured_database_is_refused_and_leaves_it_untouched() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-/// Off Unix an existing configured database is refused before any write
-/// (file identity cannot be established). Only compiled on non-Unix
+/// Off Unix import-db is refused before any write (file identity cannot be
+/// established), including for a not-yet-existing destination. Only compiled on non-Unix
 /// targets; CI is Linux-only, so this has not been executed by CI.
 #[cfg(not(unix))]
 #[test]
@@ -252,8 +252,18 @@ fn existing_destination_is_refused_before_writes_off_unix() {
         args.extend(extra);
         let out = run(&dir, &args);
         assert_eq!(out.status.code(), Some(4), "{out:?}");
-        assert!(String::from_utf8_lossy(&out.stderr).contains("only checked on Unix"));
+        assert!(String::from_utf8_lossy(&out.stderr).contains("only supported on Unix"));
     }
     assert_eq!(tree(&dir), before, "bytes, backups or sidecars changed");
+    std::fs::remove_dir_all(&dir).ok();
+
+    // A fresh (missing) destination is refused too and stays missing.
+    let dir = temp_dir("non-unix-fresh");
+    config(&dir);
+    let old = dir.join("old.db");
+    v1_db(&old);
+    let out = run(&dir, &[old.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(4), "{out:?}");
+    assert!(!dir.join("data").exists());
     std::fs::remove_dir_all(&dir).ok();
 }
