@@ -65,7 +65,9 @@ fn find_python() -> Option<&'static str> {
         no_console_window(&mut Command::new(candidate))
             .arg("--version")
             .output()
-            .is_ok()
+            // Not just launchable: the Windows Store `python3` stub starts
+            // but exits non-zero.
+            .is_ok_and(|o| o.status.success())
     })
 }
 
@@ -707,14 +709,38 @@ fn run_streaming_view(
         return Ok(());
     }
     let stderr_text = dbs_core::redact::redact(&stderr_text);
-    let reason = stderr_text
+    Err(StepFailure::Exit(
+        status.code(),
+        failure_reason(&stderr_text),
+    ))
+}
+
+/// The last stderr line that is not browser log noise (Chromium lines such
+/// as `[pid=1][err] ... USB: ...` or `:ERROR:` carry no cause), with a fix
+/// hint when the cause is a known one. Empty if nothing useful remains.
+fn failure_reason(stderr: &str) -> String {
+    let reason = stderr
         .lines()
         .rev()
         .map(str::trim)
-        .find(|l| !l.is_empty())
+        .find(|l| !l.is_empty() && !l.starts_with("[pid=") && !l.contains(":ERROR:"))
         .unwrap_or("");
-    let reason = reason.to_string();
-    Err(StepFailure::Exit(status.code(), reason))
+    let hint = if reason.contains("Executable doesn't exist")
+        || reason.contains("playwright install")
+    {
+        Some("run: python -m playwright install chromium")
+    } else if reason.contains("No module named") {
+        Some("run: python -m pip install playwright")
+    } else if reason.contains("has been closed") {
+        Some("the browser closed or crashed; run it again and keep the window open until signed in")
+    } else {
+        None
+    };
+    match (reason.is_empty(), hint) {
+        (true, _) => String::new(),
+        (false, Some(h)) => format!("{reason} ({h})"),
+        (false, None) => reason.to_string(),
+    }
 }
 
 /// What a session-style secret key points at, by naming convention:
@@ -1510,6 +1536,25 @@ mod tests {
             "c"
         );
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn failure_reason_skips_chromium_noise_and_hints() {
+        let noisy = "TargetClosedError: Target page, context or browser has been closed\n\
+                     [pid=9][err] [9:9:1214/1:ERROR:device_event_log_impl.cc:257] USB: x\n";
+        let r = failure_reason(noisy);
+        assert!(
+            r.starts_with("TargetClosedError:") && r.contains("browser closed"),
+            "{r}"
+        );
+        assert!(!r.contains("USB"));
+        assert_eq!(failure_reason("[pid=1][err] only noise\n"), "");
+        assert!(
+            failure_reason("ModuleNotFoundError: No module named 'playwright'")
+                .contains("pip install playwright")
+        );
+        assert!(failure_reason("Executable doesn't exist at C:\\x")
+            .contains("playwright install chromium"));
     }
 
     #[test]

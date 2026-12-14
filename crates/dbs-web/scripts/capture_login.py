@@ -351,5 +351,20 @@ def main() -> None:
     print(f"Saved {len(state.get('cookies', []))} cookies.", flush=True)
 
 
+def failure_line(e: BaseException) -> str:
+    """One line naming `e`, free of the browser's own log lines.
+
+    Playwright appends the browser's stderr ("Browser logs: [pid=..][err]
+    ...") to its messages, which would otherwise be what the caller sees.
+    """
+    lines = [l.strip() for l in str(e).splitlines() if l.strip()]
+    lines = [l for l in lines if not l.startswith(("[pid=", "Browser logs", "Call log"))]
+    return f"{type(e).__name__}: {lines[0] if lines else 'no details'}"
+
+
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception as e:  # noqa: BLE001 - report one clean line, not a traceback
+        print(f"capture failed: {failure_line(e)}", file=sys.stderr)
+        sys.exit(1)
