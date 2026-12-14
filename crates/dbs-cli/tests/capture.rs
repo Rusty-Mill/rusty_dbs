@@ -87,6 +87,8 @@ fn capture_an_unknown_connector_or_source_is_a_config_error() {
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(stderr.contains("no such connector or source"), "{stderr}");
     assert!(stderr.contains("\"nope\""), "{stderr}");
+    assert!(stderr.contains("connectors found:"), "{stderr}");
+    assert!(stderr.contains("connectors list -v"), "{stderr}");
 
     std::fs::remove_dir_all(&dir).ok();
 }

@@ -85,6 +85,32 @@ pub(super) fn write_config_document(
 }
 
 impl<'a> BackupService<'a> {
+    /// The "no such connector or source" error for `target`, listing the
+    /// valid names (sorted) so a missing connector binary is obvious.
+    fn unknown_capture_target(&self, target: &str) -> DbsError {
+        let list = |mut names: Vec<String>| {
+            names.sort();
+            if names.is_empty() {
+                "none".to_string()
+            } else {
+                names.join(", ")
+            }
+        };
+        let connectors = list(
+            self.registry
+                .all()
+                .iter()
+                .map(|c| c.type_.clone())
+                .collect(),
+        );
+        let sources = list(self.config.sources.keys().cloned().collect());
+        DbsError::Config(format!(
+            "no such connector or source: {target:?} (connectors found: {connectors}; \
+             sources: {sources}). Connectors are `dbs-connector-*` binaries found on PATH \
+             or in `connectors_dir`; run `dbs connectors list -v` to see load failures"
+        ))
+    }
+
     /// Resolves a `dbs capture TARGET` argument: first as a connector
     /// type directly, then (if that doesn't resolve) as a configured
     /// source name whose own connector type is looked up. Mirrors the
@@ -99,9 +125,11 @@ impl<'a> BackupService<'a> {
         let rc = match self.registry.get(target) {
             Some(rc) => rc.clone(),
             None => {
-                let sc = self.config.sources.get(target).ok_or_else(|| {
-                    DbsError::Config(format!("no such connector or source: {target:?}"))
-                })?;
+                let sc = self
+                    .config
+                    .sources
+                    .get(target)
+                    .ok_or_else(|| self.unknown_capture_target(target))?;
                 self.registry
                     .get(&sc.type_)
                     .cloned()
