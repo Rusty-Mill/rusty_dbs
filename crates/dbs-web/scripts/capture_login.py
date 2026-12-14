@@ -83,6 +83,26 @@ def open_login_page(page, login_url: str) -> None:
         )
 
 
+def ensure_page(context, wait: float = 5.0) -> None:
+    """Makes sure `context` has a page, giving the browser's own first tab a
+    moment to appear before opening one (a real Chrome can report no pages
+    yet, and opening one then fails if it is still starting or died)."""
+    deadline = time.monotonic() + wait
+    while not context.pages and time.monotonic() < deadline:
+        time.sleep(0.1)
+    if not context.pages:
+        context.new_page()
+
+
+def close_quietly(context) -> None:
+    """Closes a browser that failed to start properly, ignoring errors."""
+    try:
+        if context is not None:
+            context.close()
+    except Exception:  # noqa: BLE001 - already gone
+        pass
+
+
 def launch(pw, profile: Path, channels: list, headless: bool = False):
     """The first browser in `channels` that starts (None = bundled)."""
     errors = []
@@ -99,11 +119,14 @@ def launch(pw, profile: Path, channels: list, headless: bool = False):
             kwargs["no_viewport"] = True
         if channel:
             kwargs["channel"] = channel
+        context = None
         try:
-            return pw.chromium.launch_persistent_context(**kwargs)
+            context = pw.chromium.launch_persistent_context(**kwargs)
+            ensure_page(context)
+            return context
         except Exception as e:  # noqa: BLE001 - try the next browser
-            first_line = (str(e).strip().splitlines() or ["?"])[0]
-            errors.append(f"{channel or 'Playwright Chromium'}: {first_line}")
+            errors.append(f"{channel or 'Playwright Chromium'}: {failure_line(e)}")
+            close_quietly(context)
     print("could not start a browser: " + "; ".join(errors), file=sys.stderr)
     sys.exit(NO_BROWSER_EXIT)
 
