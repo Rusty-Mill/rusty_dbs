@@ -10,6 +10,9 @@ yet, so everything so far is under Unreleased.
 
 ## [Unreleased]
 
+### Fixed
+- **Dependency install on a read-only Python env**: when `pip` fails with a read-only file system (e.g. a venv baked into a container image), the install error now says to create a writable venv and put it first on `PATH` (fixed text, pip output still never echoed).
+
 ### Added
 - **`dbs import-db <old.db> [--dry-run] [--json]`**: merges an older dbs database (schema v1 or
   later) into the live one. The file is opened read-only and a temp copy is migrated, so the

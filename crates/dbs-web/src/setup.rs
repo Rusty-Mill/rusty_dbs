@@ -242,9 +242,14 @@ pub fn run_commands(
                 .unwrap_or_else(|| "signal".to_string());
             // Never put tool output in the error: only detect a missing pip and
             // add the fixed diagnostic. The job log still streams the lines.
-            let missing_pip =
-                String::from_utf8_lossy(&output.stderr).contains("No module named pip");
-            let hint = if missing_pip { MISSING_PIP_HINT } else { "" };
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let hint = if stderr.contains("No module named pip") {
+                MISSING_PIP_HINT
+            } else if stderr.contains("Read-only file system") {
+                READ_ONLY_ENV_HINT
+            } else {
+                ""
+            };
             return Err(format!("`{label}` failed (exit {code}){hint}"));
         }
         emit(format!("[ok] {label}"));
@@ -269,6 +274,16 @@ const MISSING_PIP_HINT: &str = concat!(
     "/opt/dbs-venv/bin/playwright install --with-deps chromium, then start dbs with ",
     "PATH=/opt/dbs-venv/bin:$PATH (or set DBS_CAPTURE_PYTHON for sign-in alone). If venv is ",
     "missing too, install python3-venv first."
+);
+
+/// Appended to a failed install's error when pip could not write into the
+/// Python's site-packages (e.g. a venv baked into a read-only image).
+const READ_ONLY_ENV_HINT: &str = concat!(
+    "\n\nThis server's Python environment is read-only, so nothing can be installed into it. ",
+    "Make a writable one and put it first on the PATH that dbs runs with: ",
+    "python3 -m venv ~/dbs-venv && ~/dbs-venv/bin/pip install \"yt-dlp[default]\" nodejs-wheel ",
+    "playwright, then start dbs with PATH=$HOME/dbs-venv/bin:$PATH. Or bake those packages ",
+    "into the read-only image."
 );
 
 /// The login-capture script: opens a visible browser at the login page
@@ -1633,6 +1648,28 @@ mod tests {
         );
         assert!(
             !err.contains("/usr/bin/python3"),
+            "stderr text is not echoed: {err}"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_read_only_env_adds_only_the_fixed_hint() {
+        let dir = temp_dir("run-ro");
+        let ro = write_script(
+            &dir,
+            "ro.sh",
+            "echo \"OSError: [Errno 30] Read-only file system: '/opt/venv/x.so'\" >&2\nexit 1",
+        );
+        let err = run_commands(
+            &[("pip".into(), vec![ro.to_string_lossy().into_owned()])],
+            |_| {},
+        )
+        .unwrap_err();
+        assert!(err.contains("exit 1") && err.contains("dbs-venv"), "{err}");
+        assert!(
+            !err.contains("/opt/venv"),
             "stderr text is not echoed: {err}"
         );
         std::fs::remove_dir_all(&dir).ok();
