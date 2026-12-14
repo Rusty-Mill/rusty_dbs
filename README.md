@@ -118,6 +118,14 @@ capabilities are inspectable via `dbs connectors describe <type>`; see
 `dbs.toml`'s comments (written by `dbs init`) for a working example of
 each.
 
+### Reddit login and captchas
+
+"Sign in here" runs a headless browser on the server, and some sites may challenge
+that with a captcha. If that happens for Reddit, run `dbs capture reddit` on a
+computer with a screen, then Import the `.zip` it writes on the API keys page
+(`REDDIT_SESSION_DIR`). Don't zip an everyday browser profile: it can hold
+sessions for unrelated sites.
+
 ### Ebook libraries
 
 The ebook inventory that [baileyrd/Library](https://github.com/baileyrd/Library) kept
