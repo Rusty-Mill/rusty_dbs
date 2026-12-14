@@ -2295,7 +2295,12 @@ ns = runpy.run_path(sys.argv[1])
 class Page:
     def goto(s, url, **k): raise RuntimeError("net::ERR_X\nBrowser logs:\n[pid=1][err] noise")
 ns['open_login_page'](Page(), 'https://e.test/')
-print(ns['sandbox_off_args'](True), ns['sandbox_off_args'](False) in ([], ['--no-sandbox']))
+try:
+    ns['open_login_page'](Page(), 'https://e.test/', True)
+except RuntimeError:
+    print('raised')
+f = ns['sandbox_off_args']
+print(f(True, 'win32'), f(False, 'win32'), f(False, 'darwin'), f(False, 'linux'), f(True, 'darwin'))
 "#;
         let script = concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/capture_login.py");
         let Ok(out) = Command::new("python3")
@@ -2315,7 +2320,11 @@ print(ns['sandbox_off_args'](True), ns['sandbox_off_args'](False) in ([], ['--no
             "{text}"
         );
         assert!(
-            !text.contains("noise") && text.trim_end().ends_with("[] True"),
+            !text.contains("noise")
+                && text.contains("raised")
+                && text
+                    .trim_end()
+                    .ends_with("[] ['--no-sandbox'] ['--no-sandbox'] [] []"),
             "{text}"
         );
     }

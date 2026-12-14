@@ -56,7 +56,7 @@ FRAME_PREFIX = "\x01F "
 LOOP_MS = 20
 
 
-def sandbox_off_args(headless: bool) -> list:
+def sandbox_off_args(headless: bool, platform: str = sys.platform) -> list:
     """Default args to drop so a desktop browser keeps its sandbox.
 
     Playwright adds `--no-sandbox` by default, which makes Chrome show an
@@ -64,18 +64,21 @@ def sandbox_off_args(headless: bool) -> list:
     runs fine sandboxed; headless (the server) and Linux (often root or in a
     container) keep the default.
     """
-    return [] if headless or sys.platform.startswith("linux") else ["--no-sandbox"]
+    return [] if headless or platform.startswith("linux") else ["--no-sandbox"]
 
 
-def open_login_page(page, login_url: str) -> None:
-    """Navigates to the sign-in page without ever failing the capture.
+def open_login_page(page, login_url: str, headless: bool = False) -> None:
+    """Navigates to the sign-in page.
 
-    Only the navigation committing is awaited (a slow page keeps loading),
-    and a failure leaves the window open so the person can type the address.
+    Only the navigation committing is awaited (a slow page keeps loading).
+    On failure a headed window stays open so the person can type the
+    address; a headless browser has no address bar, so the failure propagates.
     """
     try:
         page.goto(login_url, wait_until="commit", timeout=60_000)
-    except Exception as e:  # noqa: BLE001 - the person can still navigate by hand
+    except Exception as e:  # noqa: BLE001 - reported or handled below
+        if headless:
+            raise
         print(
             f"Could not open {login_url} ({failure_line(e)}); "
             "type the address in the browser window yourself.",
@@ -350,7 +353,7 @@ def main() -> None:
         with sync_playwright() as pw:
             context = launch(pw, profile, channels, headless=remote)
             page = context.pages[0] if context.pages else context.new_page()
-            open_login_page(page, login_url)
+            open_login_page(page, login_url, remote)
             if remote:
                 print("Browser ready. Sign in below, then press Save login.", flush=True)
                 state = wait_for_remote(context, float(timeout))
