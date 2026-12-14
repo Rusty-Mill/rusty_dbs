@@ -1562,6 +1562,10 @@ const SESSION_HELP = {
 // No prebuilt binaries are published yet, so the link goes to the install docs.
 const CLI_DOCS = "https://github.com/baileyrd/rusty_dbs#install-the-dbs-cli";
 const cliLink = () => el("a", { href: CLI_DOCS, target: "_blank", rel: "noopener noreferrer", textContent: "Get the dbs CLI" });
+// Sites such as Reddit score the headless browser on a server (datacenter IP, no real
+// device) as a bot, so the captcha can loop however it is answered. Not fixable here.
+const CAPTCHA_HINT = "Stuck on a captcha or \"not signed in\"? Sites often refuse a browser running on a server. " +
+  "Log in with your normal desktop browser instead, then use the steps above (Import).";
 const SESSION_BADGE = {
   ok: ["success", "valid"], unset: ["failed", "not set"], missing: ["failed", "file missing"],
   invalid: ["failed", "invalid"], expired: ["failed", "expired"],
@@ -1591,7 +1595,8 @@ function sessionCard(s) {
   }
   const children = [row, el("div", { className: "tag", textContent: s.session.detail + " · used by: " + (s.sources.join(", ") || "—") })];
   if (META.setup_enabled) children.push(steps);
-  else children.push(el("div", { className: "muted hint-line", textContent: "Importing is off. Restart the server with  dbs serve --allow-setup" }));
+  if (META.setup_enabled && s.capture_source) children.push(el("div", { className: "muted hint-line", textContent: CAPTCHA_HINT }));
+  if (!META.setup_enabled) children.push(el("div", { className: "muted hint-line", textContent: "Importing is off. Restart the server with  dbs serve --allow-setup" }));
   return el("div", { className: "connector" }, ...children);
 }
 
