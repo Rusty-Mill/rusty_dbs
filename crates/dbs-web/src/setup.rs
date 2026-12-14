@@ -2287,6 +2287,39 @@ print(ns['signed_in'](kept, 'rs'), ns['signed_in'](kept, ''), len(kept))
     }
 
     #[test]
+    fn a_failed_navigation_keeps_the_window_and_the_sandbox_bar_is_desktop_only() {
+        let probe = r#"
+import runpy, sys
+ns = runpy.run_path(sys.argv[1])
+class Page:
+    def goto(s, url, **k): raise RuntimeError("net::ERR_X\nBrowser logs:\n[pid=1][err] noise")
+ns['open_login_page'](Page(), 'https://e.test/')
+print(ns['sandbox_off_args'](True), ns['sandbox_off_args'](False) in ([], ['--no-sandbox']))
+"#;
+        let script = concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/capture_login.py");
+        let Ok(out) = Command::new("python3")
+            .args(["-I", "-c", probe, script])
+            .output()
+        else {
+            return; // no Python here
+        };
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            text.contains("Could not open https://e.test/ (RuntimeError: net::ERR_X)"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("noise") && text.trim_end().ends_with("[] True"),
+            "{text}"
+        );
+    }
+
+    #[test]
     fn session_status_rejects_the_wrong_kind_of_path_and_empty_profiles() {
         let dir = temp_dir("session-status-dir");
         let d = dir.to_string_lossy().into_owned();
