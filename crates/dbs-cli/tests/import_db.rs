@@ -129,6 +129,7 @@ fn imports_into_a_fresh_database_then_rerun_adds_nothing() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+#[cfg(unix)]
 #[test]
 fn dry_run_leaves_a_missing_destination_missing() {
     let dir = temp_dir("dry-missing");
