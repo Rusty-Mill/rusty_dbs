@@ -1714,6 +1714,11 @@ function extraOptions(options, schema) {
 }
 
 function settingsCard(src) {
+  if (src.options == null) {
+    return el("div", { className: "card pad" },
+      el("h3", { className: "card-title", textContent: `${src.name} · ${src.type}` }),
+      el("p", { className: "muted", textContent: "Options can't be read safely from the config file right now, so editing is disabled." }));
+  }
   const form = el("form", { className: "card pad form" });
   const req = el("div", { className: "form" });
   const opt = el("div", { className: "form" });

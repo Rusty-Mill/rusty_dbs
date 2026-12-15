@@ -369,6 +369,13 @@ impl<'a> BackupService<'a> {
             )));
         }
         let mut doc = read_config_document(path)?;
+        // The file may have changed since startup: refuse to edit one that
+        // already fails the inline-secret check, rather than rewrite around it.
+        let current: toml::Value = doc
+            .to_string()
+            .parse()
+            .map_err(|e| DbsError::Config(format!("config file is not valid TOML: {e}")))?;
+        reject_inline_secrets(&current, "")?;
         let source = doc
             .get_mut("sources")
             .and_then(|s| s.as_table_like_mut())
@@ -475,6 +482,25 @@ mod tests {
         let before = std::fs::read_to_string(&config_path).unwrap();
         assert!(service.update_source_settings("a", &secret).is_err());
         assert_eq!(std::fs::read_to_string(&config_path).unwrap(), before);
+
+        // Unreadable / malformed / secret-bearing files: refused, bytes unchanged.
+        std::fs::write(&config_path, "[sources.a\nbroken").unwrap();
+        assert!(service.update_source_settings("a", &settings).is_err());
+        assert_eq!(
+            std::fs::read_to_string(&config_path).unwrap(),
+            "[sources.a\nbroken"
+        );
+        std::fs::write(
+            &config_path,
+            "[sources.a]\ntype = \"raindrop\"\napi_key = \"s3cret\"\n",
+        )
+        .unwrap();
+        let before = std::fs::read_to_string(&config_path).unwrap();
+        assert!(service.update_source_settings("a", &settings).is_err());
+        assert_eq!(std::fs::read_to_string(&config_path).unwrap(), before);
+        std::fs::remove_file(&config_path).unwrap();
+        assert!(service.update_source_settings("a", &settings).is_err());
+        assert!(!config_path.exists());
 
         let mut bad = settings.clone();
         bad.options.insert("type".to_string(), Value::from("x"));
