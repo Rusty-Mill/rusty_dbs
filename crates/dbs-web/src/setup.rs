@@ -2267,6 +2267,7 @@ class C:
     def close(s): pass
     def cookies(s): return [{'name': 'loid', 'expires': 9e12}]
 class B:
+    version = '1.0.0.0'
     def launch_persistent_context(s, **k): return C()
 class P: chromium = B()
 kept = ns['persist_cookies'](P(), ns['Path']('/x'), [{'name': 'rs', 'expires': 1}])
@@ -2361,6 +2362,43 @@ print(type(c).__name__, len(c.pages))
             String::from_utf8_lossy(&out.stderr)
         );
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "Ok 1");
+    }
+
+    #[test]
+    fn a_headless_launch_presents_a_normal_user_agent() {
+        let probe = r#"
+import runpy, sys
+ns = runpy.run_path(sys.argv[1])
+seen = {}
+class C:
+    pages = [1]
+class B:
+    version = "141.0.7390.37"
+    def launch_persistent_context(s, **k): seen.update(k); return C()
+class P: chromium = B()
+ns['launch'](P(), ns['Path']('/x'), ['chromium'], headless=True)
+ua = seen['user_agent']
+print('Headless' not in ua, ua.startswith('Mozilla/5.0 (') and 'Chrome/141.0.7390.37 Safari' in ua, seen['locale'])
+seen.clear()
+ns['launch'](P(), ns['Path']('/x'), [None], headless=False)
+print('user_agent' in seen)
+"#;
+        let script = concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/capture_login.py");
+        let Ok(out) = Command::new("python3")
+            .args(["-I", "-c", probe, script])
+            .output()
+        else {
+            return; // no Python here
+        };
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout).trim(),
+            "True True en-US\nFalse"
+        );
     }
 
     #[test]
