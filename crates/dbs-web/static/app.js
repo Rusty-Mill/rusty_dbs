@@ -206,9 +206,14 @@ function updateHealthChip(rows) {
   const partial = rows.filter((r) => r.last_run_status === "partial").length;
   const d = $("#health-dot");
   const t = $("#health-text");
-  if (failed) { d.className = "dot err"; t.textContent = `${failed} source${failed > 1 ? "s" : ""} failing`; }
-  else if (partial) { d.className = "dot warn"; t.textContent = `${partial} source${partial > 1 ? "s" : ""} partial`; }
-  else { d.className = "dot ok"; t.textContent = "all sources healthy"; }
+  let short;
+  if (failed) { d.className = "dot err"; t.textContent = `${failed} source${failed > 1 ? "s" : ""} failing`; short = "failing"; }
+  else if (partial) { d.className = "dot warn"; t.textContent = `${partial} source${partial > 1 ? "s" : ""} partial`; short = "partial"; }
+  else if (rows.every((r) => !r.last_run_status)) { d.className = "dot neutral"; t.textContent = "no backups yet"; short = "none yet"; }
+  else { d.className = "dot ok"; t.textContent = "all sources healthy"; short = "healthy"; }
+  $("#health-short").textContent = short;
+  chip.setAttribute("role", "status");
+  chip.title = t.textContent;
   chip.classList.remove("hidden");
 }
 
@@ -395,6 +400,48 @@ function renderSparkline(runs) {
   card.classList.remove("hidden");
 }
 
+// Stable muted colour per connector type, so a source keeps its colour everywhere.
+function coverColor(type) {
+  let h = 0;
+  for (const ch of String(type)) h = (h * 31 + ch.charCodeAt(0)) % 360;
+  return `hsl(${h} 48% 38%)`;
+}
+
+function sourceCover(s) {
+  const failed = s.last_run_status === "failed";
+  const art = el("button", { className: "cover-art", type: "button" },
+    el("span", { className: "cname", textContent: s.name }),
+    el("span", { className: "ccount", textContent: num(s.live_items ?? 0) }));
+  art.setAttribute("aria-label", `${s.name}: ${num(s.live_items ?? 0)} items. Open`);
+  art.addEventListener("click", () => openSourcePage(s.name));
+  const when = !s.enabled ? "disabled"
+    : failed ? `failed · ${fmtWhen(s.last_run_at)}`
+    : s.last_run_at ? fmtWhen(s.last_run_at) : "not backed up yet";
+  const run = el("button", { className: "btn small run-btn", textContent: "Run", disabled: !s.enabled });
+  if (!s.enabled) run.dataset.srcDisabled = "1";
+  if (s.requires_vpn) run.dataset.vpn = "1";
+  run.addEventListener("click", () => startBackup({ source: s.name }));
+  const card = el("div", { className: "cover" + (s.enabled ? "" : " disabled") + (failed ? " failed" : "") }, art,
+    el("div", { className: "cover-foot" }, el("span", { className: "when" + (failed ? " err" : ""), textContent: when }), run));
+  card.style.setProperty("--cv", coverColor(s.type));
+  return card;
+}
+
+// One plain sentence that says whether anything needs the person.
+function dashHeadline(rows, addedToday, live) {
+  const failing = rows.filter((r) => r.last_run_status === "failed");
+  const stats = `${num(live)} items stored` + (addedToday ? `, ${num(addedToday)} added today.` : ".");
+  if (!rows.length) return { title: "Nothing to back up yet.", lede: "Add a source to start." };
+  if (failing.length) {
+    const names = failing.map((r) => r.name);
+    const cap = (n) => n.charAt(0).toUpperCase() + n.slice(1);
+    return { title: failing.length === 1 ? `${cap(names[0])} needs you.` : `${failing.length} sources need you.`,
+      lede: `${names.join(", ")} failed on the last run. ${stats}` };
+  }
+  if (rows.every((r) => !r.last_run_status)) return { title: "Nothing backed up yet.", lede: "Run a source to make the first backup." };
+  return { title: "Everything is backed up.", lede: stats };
+}
+
 async function loadDashboard() {
   let rows, metrics, runs;
   try {
@@ -437,12 +484,16 @@ async function loadDashboard() {
 
   const list = $("#dash-sources");
   list.innerHTML = "";
-  $("#dash-sources-aux").textContent = rows.length ? `${rows.length} configured` : "";
   if (!rows.length) {
+    list.classList.remove("covers");
     list.append(emptySourcesCTA());
   } else {
-    rows.forEach((s) => list.append(sourceRow(s, { compact: true })));
+    list.classList.add("covers");
+    rows.forEach((s) => list.append(sourceCover(s)));
   }
+  const head = dashHeadline(rows, addedToday, totals.live);
+  $("#dash-headline").textContent = head.title;
+  $("#dash-lede").textContent = head.lede;
   refreshVpn(rows);
   applyVpnUI();
 
@@ -1611,7 +1662,7 @@ async function loadSecrets() {
     $("#secrets-envpath").textContent = data.env_file;
 
     if (data.unresolved_source_types && data.unresolved_source_types.length) {
-      box.append(el("div", { className: "tag st-partial", textContent:
+      box.append(el("div", { className: "tag st-partial hint-line", textContent:
         `Can't tell which keys ${data.unresolved_source_types.join(", ")} need — no matching connector is discovered ` +
         "(check PATH / dbs.toml's connectors_dir, and see the Connectors tab)." }));
     }

@@ -3,28 +3,29 @@
    palettes are defined once on :root and overridden per scheme/preference. */
 
 :root {
-  --ground: #f5f4f0;
-  --panel: #ffffff;
-  --panel-2: #edece6;
-  --border: #dedcd4;
-  --border-strong: #c9c7bd;
-  --text: #26272b;
-  --text-2: #6d6e76;
-  --text-3: #9a9ba3;
-  --accent: #5d4ec2;
-  --accent-soft: rgba(93, 78, 194, 0.10);
+  --ground: #f3efe8;
+  --panel: #fffdf8;
+  --panel-2: #ebe5d9;
+  --border: #e4ddd0;
+  --border-strong: #d3cab8;
+  --text: #2b2520;
+  --text-2: #6a6157;
+  --text-3: #70665a;
+  --accent: #1f6f6b;
+  --accent-soft: rgba(31, 111, 107, 0.10);
   --accent-text: #ffffff;
   --ok: #3d8a57;
   --ok-soft: rgba(61, 138, 87, 0.12);
-  --warn: #a3720a;
+  --warn: #8a5f06;
   --warn-soft: rgba(163, 114, 10, 0.12);
   --err: #c2453e;
   --err-soft: rgba(194, 69, 62, 0.10);
   --info: #3a6ea5;
   --info-soft: rgba(58, 110, 165, 0.10);
   --shadow: 0 1px 2px rgba(30, 28, 24, 0.06), 0 8px 24px rgba(30, 28, 24, 0.07);
-  --log-bg: #f0efe9;
+  --log-bg: #ece6da;
   --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
+  --display: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
   --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
 }
 @media (prefers-color-scheme: dark) {
@@ -37,9 +38,9 @@
     --text: #e8e7ee;
     --text-2: #a2a3ad;
     --text-3: #90919b;  /* 4.7:1+ on every dark surface (WCAG AA) */
-    --accent: #8d7be0;
-    --accent-soft: rgba(141, 123, 224, 0.14);
-    --accent-text: #15121f;
+    --accent: #5cc4bd;
+    --accent-soft: rgba(92, 196, 189, 0.14);
+    --accent-text: #0b2422;
     --ok: #5cb87a;
     --ok-soft: rgba(92, 184, 122, 0.13);
     --warn: #d9a13c;
@@ -53,27 +54,27 @@
   }
 }
 :root[data-theme="light"] {
-  --ground: #f5f4f0;
-  --panel: #ffffff;
-  --panel-2: #edece6;
-  --border: #dedcd4;
-  --border-strong: #c9c7bd;
-  --text: #26272b;
-  --text-2: #6d6e76;
-  --text-3: #9a9ba3;
-  --accent: #5d4ec2;
-  --accent-soft: rgba(93, 78, 194, 0.10);
+  --ground: #f3efe8;
+  --panel: #fffdf8;
+  --panel-2: #ebe5d9;
+  --border: #e4ddd0;
+  --border-strong: #d3cab8;
+  --text: #2b2520;
+  --text-2: #6a6157;
+  --text-3: #70665a;
+  --accent: #1f6f6b;
+  --accent-soft: rgba(31, 111, 107, 0.10);
   --accent-text: #ffffff;
   --ok: #3d8a57;
   --ok-soft: rgba(61, 138, 87, 0.12);
-  --warn: #a3720a;
+  --warn: #8a5f06;
   --warn-soft: rgba(163, 114, 10, 0.12);
   --err: #c2453e;
   --err-soft: rgba(194, 69, 62, 0.10);
   --info: #3a6ea5;
   --info-soft: rgba(58, 110, 165, 0.10);
   --shadow: 0 1px 2px rgba(30, 28, 24, 0.06), 0 8px 24px rgba(30, 28, 24, 0.07);
-  --log-bg: #f0efe9;
+  --log-bg: #ece6da;
 }
 :root[data-theme="dark"] {
   --ground: #17181b;
@@ -84,9 +85,9 @@
   --text: #e8e7ee;
   --text-2: #a2a3ad;
   --text-3: #90919b;  /* 4.7:1+ on every dark surface (WCAG AA) */
-  --accent: #8d7be0;
-  --accent-soft: rgba(141, 123, 224, 0.14);
-  --accent-text: #15121f;
+  --accent: #5cc4bd;
+  --accent-soft: rgba(92, 196, 189, 0.14);
+  --accent-text: #0b2422;
   --ok: #5cb87a;
   --ok-soft: rgba(92, 184, 122, 0.13);
   --warn: #d9a13c;
@@ -184,8 +185,9 @@ nav#tabs { display: flex; flex-direction: column; gap: 4px; }
 }
 .nav-item svg { flex-shrink: 0; opacity: 0.75; }
 .nav-item:hover { background: var(--panel-2); color: var(--text); }
-.nav-item.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.nav-item.active { background: var(--text); color: var(--ground); font-weight: 600; }
 .nav-item.active svg { opacity: 1; }
+.nav-item.active .count { color: inherit; opacity: 0.7; }
 .nav-item .count { margin-left: auto; font-family: var(--mono); font-size: 11px; color: var(--text-3); }
 
 /* Library sub-links — one per configured source, rendered dynamically. */
@@ -223,7 +225,7 @@ nav#tabs { display: flex; flex-direction: column; gap: 4px; }
   background: var(--ground);
   z-index: 10;
 }
-.topbar .crumb { font-size: 15px; font-weight: 650; letter-spacing: -0.01em; }
+.topbar .crumb { font-size: 15px; font-weight: 650; letter-spacing: -0.01em; white-space: nowrap; }
 .health-chip {
   display: inline-flex;
   align-items: center;
@@ -234,8 +236,10 @@ nav#tabs { display: flex; flex-direction: column; gap: 4px; }
   border: 1px solid var(--border);
   border-radius: 999px;
   padding: 4px 12px 4px 9px;
-  font-family: var(--mono);
+  white-space: nowrap;
+  min-width: 0;
 }
+.chip-short { display: none; }
 .dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
 .dot.ok { background: var(--ok); }
 .dot.warn { background: var(--warn); }
@@ -246,7 +250,7 @@ nav#tabs { display: flex; flex-direction: column; gap: 4px; }
 .content { padding: 24px 28px 120px; max-width: 1120px; width: 100%; margin: 0 auto; }
 
 .view-head { display: flex; align-items: baseline; gap: 12px; margin: 4px 0 18px; flex-wrap: wrap; }
-.view-head h2 { font-size: 19px; margin: 0; letter-spacing: -0.015em; }
+.view-head h2 { font-family: var(--display); font-size: 24px; font-weight: 500; margin: 0; letter-spacing: -0.015em; }
 .view-head .desc { color: var(--text-2); font-size: 13px; }
 .view-head .actions { margin-left: auto; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .hint-line { font-size: 12.5px; line-height: 1.6; margin: 14px 0; }
@@ -293,8 +297,7 @@ nav#tabs { display: flex; flex-direction: column; gap: 4px; }
 .card {
   background: var(--panel);
   border: 1px solid var(--border);
-  border-radius: 12px;
-  box-shadow: var(--shadow);
+  border-radius: 14px;
 }
 .card.pad { padding: 16px; margin-bottom: 16px; }
 .card-title { margin: 0 0 10px; font-size: 13px; font-weight: 650; }
@@ -311,27 +314,21 @@ nav#tabs { display: flex; flex-direction: column; gap: 4px; }
 .tile-row {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-  gap: 12px;
-  margin-bottom: 20px;
+  margin-bottom: 24px;
+  border-block: 1px solid var(--border);
 }
-.tile { padding: 14px 16px; }
-.tile .label {
-  font-size: 11px;
-  text-transform: uppercase;
-  letter-spacing: 0.1em;
-  color: var(--text-3);
-  font-weight: 650;
-  margin-bottom: 6px;
-}
+.tile, .tile.card { padding: 14px 20px; background: none; border: 0; border-left: 1px solid var(--border); border-radius: 0; }
+.tile:first-child, .tile.card:first-child { border-left: 0; padding-left: 0; }
+.tile .label { font-size: 12px; color: var(--text-2); margin-bottom: 4px; }
 .tile .value {
-  font-family: var(--mono);
+  font-family: var(--display);
   font-variant-numeric: tabular-nums;
-  font-size: 22px;
-  font-weight: 650;
-  letter-spacing: -0.02em;
-  line-height: 1;
+  font-size: 26px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  line-height: 1.15;
 }
-.tile .delta { font-family: var(--mono); font-size: 11.5px; margin-top: 6px; }
+.tile .delta { font-size: 12px; margin-top: 4px; }
 .delta.up { color: var(--ok); }
 .delta.warn { color: var(--warn); }
 .delta.flat { color: var(--text-3); }
@@ -376,7 +373,7 @@ nav#tabs { display: flex; flex-direction: column; gap: 4px; }
   flex-wrap: wrap;
 }
 .source-row:last-child { border-bottom: none; }
-.source-row .sname { font-family: var(--mono); font-size: 13px; font-weight: 600; min-width: 150px; }
+.source-row .sname { font-size: 14px; font-weight: 600; min-width: 150px; }
 .source-row .stype { font-size: 11.5px; color: var(--text-3); min-width: 66px; }
 .source-row .slast { font-size: 12px; color: var(--text-2); font-family: var(--mono); margin-left: auto; }
 .source-row.disabled .sname, .source-row.disabled .stype { opacity: 0.5; }
@@ -870,7 +867,15 @@ label a.tag:hover { text-decoration: underline; }
   .sidebar-scrim.open { display: block; }
   .rail { left: 16px; right: 16px; }
   .content { padding: 16px 16px 120px; }
-  .topbar { padding: 12px 16px; }
+  .topbar { padding: 12px 16px; gap: 8px; }
+  .topbar .btn { flex-shrink: 0; }
+}
+@media (max-width: 480px) {
+  /* Icon-only "Back up all" keeps the topbar on one line; the aria-label names it. */
+  /* Chip keeps a one-word visible status (the full text stays in the tooltip and the screen-reader text). */
+  #health-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .chip-short { display: inline; }
+  #backup-all .btn-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 }
 /* Empty step containers would still take a flex gap each. */
 #add-form div:empty { display: none; }
@@ -945,3 +950,25 @@ label a.tag:hover { text-decoration: underline; }
 
 #capture-frame { display: block; width: 100%; max-width: 1024px; aspect-ratio: 1024 / 720; background: #111; border: 1px solid var(--border, #444); border-radius: 6px; cursor: pointer; outline-offset: 2px; user-select: none; }
 #settings-bar { margin-bottom: 14px; }
+
+/* ---------- Overview: headline + source covers ---------- */
+.dash-head { margin: 4px 0 22px; }
+.dash-head h2 { font-family: var(--display); font-size: 36px; line-height: 1.1; font-weight: 500; letter-spacing: -0.02em; margin: 0 0 6px; text-wrap: balance; }
+.dash-head p { margin: 0; color: var(--text-2); font-size: 15px; max-width: 62ch; }
+.covers { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 14px; margin-bottom: 20px; }
+.cover { background: var(--panel); border: 1px solid var(--border); border-radius: 16px; overflow: hidden; transition: transform 0.15s ease-out; }
+.cover:hover { transform: translateY(-2px); }
+.cover.failed .cover-art { background: #b3402f; }
+.cover.disabled { opacity: 0.6; }
+.cover-art {
+  display: flex; flex-direction: column; justify-content: space-between; gap: 18px;
+  width: 100%; min-height: 96px; padding: 12px 14px; border: 0; text-align: left; cursor: pointer;
+  background: var(--cv); color: #fff; font: inherit;
+}
+.cover-art .cname { font-weight: 650; font-size: 15px; }
+.cover-art .ccount { font-family: var(--display); font-size: 32px; line-height: 1; font-weight: 600; letter-spacing: -0.02em; }
+.cover-foot { display: flex; align-items: center; gap: 8px; padding: 9px 14px; font-size: 12.5px; color: var(--text-2); }
+.cover-foot .when { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cover-foot .when.err { color: var(--err); font-weight: 600; }
+.section-label { font-size: 13px; font-weight: 650; color: var(--text-2); margin: 0 0 10px; }
+@media (prefers-reduced-motion: reduce) { .cover:hover { transform: none; } }
