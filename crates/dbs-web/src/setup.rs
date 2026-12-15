@@ -77,6 +77,101 @@ pub fn playwright_present() -> bool {
     find_python().is_some_and(playwright_importable)
 }
 
+#[cfg(unix)]
+/// How long the Chromium probe may run before it is killed (a stalled
+/// Python must not hold the shared job slot).
+const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// What [`probe_chromium`] found.
+#[cfg(unix)]
+#[derive(Debug, PartialEq, Eq)]
+enum Probe {
+    /// Playwright's Chromium is a regular, runnable file.
+    Present,
+    /// It is not (or Playwright could not say).
+    Absent,
+    /// The probe did not answer in time and was killed.
+    TimedOut,
+}
+
+// The probe is Unix-only: its process-group cleanup is verified there (tests
+// below) and the hosted image is Linux. Elsewhere Install behaves as before.
+/// How long the process-tree cleanup helper may run.
+#[cfg(unix)]
+const CLEANUP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+
+#[cfg(unix)]
+/// Runs `helper` to completion for at most `limit`, killing it past that.
+fn run_bounded(helper: &mut Command, limit: std::time::Duration) {
+    let Ok(mut child) = helper
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+    else {
+        return;
+    };
+    let deadline = std::time::Instant::now() + limit;
+    while matches!(child.try_wait(), Ok(None)) {
+        if std::time::Instant::now() >= deadline {
+            child.kill().ok();
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    child.wait().ok();
+}
+
+#[cfg(unix)]
+/// Kills `child` and everything it started (its process group), then reaps it. The child itself is killed first
+/// and the helper that reaches its descendants is time-limited, so a stalled
+/// helper can never keep the caller from returning.
+fn kill_tree(child: &mut std::process::Child, cleanup_limit: std::time::Duration) {
+    child.kill().ok();
+    run_bounded(
+        Command::new("kill").args(["-KILL", "--", &format!("-{}", child.id())]),
+        cleanup_limit,
+    );
+    child.wait().ok();
+}
+
+#[cfg(unix)]
+/// Whether Playwright's Chromium is already installed for `python`: its
+/// executable is a regular, runnable file. A read-only image that ships it
+/// has nothing to install, and `playwright install` would only fail
+/// creating its lock directory. Bounded by `limit`; on timeout the probe and
+/// its descendants are killed.
+fn probe_chromium(python: &str, limit: std::time::Duration) -> Probe {
+    const PROBE: &str = "import os, sys\nfrom playwright.sync_api import sync_playwright\n\
+        with sync_playwright() as p:\n e = p.chromium.executable_path\n \
+        sys.exit(0 if os.path.isfile(e) and os.access(e, os.X_OK) else 1)";
+    let mut command = Command::new(python);
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    let Ok(mut child) = no_console_window(&mut command)
+        .args(["-c", PROBE])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+    else {
+        return Probe::Absent;
+    };
+    let deadline = std::time::Instant::now() + limit;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return Probe::Present,
+            Ok(Some(_)) => return Probe::Absent,
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            _ => {
+                kill_tree(&mut child, CLEANUP_TIMEOUT);
+                return Probe::TimedOut;
+            }
+        }
+    }
+}
+
 /// Whether `python` can import the Playwright package.
 fn playwright_importable(python: &str) -> bool {
     no_console_window(&mut Command::new(python))
@@ -177,15 +272,53 @@ pub fn run_notebooklm_login_job(job: &Arc<Job>) -> Result<(), String> {
 
 /// The `(label, argv)` steps to make `rc` runnable, derived entirely
 /// from its declared handshake metadata. Empty when it declares
-/// nothing to install. `None` if no Python interpreter is on `PATH`
-/// but `rc` does declare something that would need one.
-pub fn install_commands(rc: &RegisteredConnector) -> Option<Vec<(String, Vec<String>)>> {
+/// nothing to install, or all of it is already present. `Err` if no
+/// Python interpreter is on `PATH` but `rc` declares something that would
+/// need one, or if the Chromium probe hangs (nothing is started then, so
+/// the job ends instead of holding the job slot).
+pub fn install_commands(rc: &RegisteredConnector) -> Result<Vec<(String, Vec<String>)>, String> {
     let reqs = &rc.handshake.pip_requirements;
     let needs_playwright = rc.handshake.needs_playwright_browser;
     if reqs.is_empty() && !needs_playwright {
-        return Some(Vec::new());
+        return Ok(Vec::new());
     }
-    let python = find_python()?;
+    let python = find_python()
+        .ok_or_else(|| "no Python interpreter found on PATH to install with".to_string())?;
+    // Only probed when it can matter: no pip step, so nothing could add it.
+    #[cfg(unix)]
+    let chromium_present = if needs_playwright && reqs.is_empty() {
+        match probe_chromium(python, PROBE_TIMEOUT) {
+            Probe::Present => true,
+            Probe::Absent => false,
+            Probe::TimedOut => {
+                return Err(format!(
+                    "Python did not answer within {} s while checking for Chromium; \
+                     it looks stuck, so nothing was installed",
+                    PROBE_TIMEOUT.as_secs()
+                ))
+            }
+        }
+    } else {
+        false
+    };
+    #[cfg(not(unix))]
+    let chromium_present = false;
+    Ok(install_steps(
+        python,
+        reqs,
+        needs_playwright,
+        chromium_present,
+    ))
+}
+
+/// The install steps for `reqs` and an optional Playwright browser, given
+/// whether Chromium is already present (only meaningful with no `reqs`).
+fn install_steps(
+    python: &str,
+    reqs: &[String],
+    needs_playwright: bool,
+    chromium_present: bool,
+) -> Vec<(String, Vec<String>)> {
     let mut steps = Vec::new();
     if !reqs.is_empty() {
         let mut argv = vec![
@@ -197,19 +330,11 @@ pub fn install_commands(rc: &RegisteredConnector) -> Option<Vec<(String, Vec<Str
         argv.extend(reqs.iter().cloned());
         steps.push((format!("pip install {}", reqs.join(" ")), argv));
     }
-    if needs_playwright {
-        steps.push((
-            "playwright install chromium".to_string(),
-            vec![
-                python.to_string(),
-                "-m".to_string(),
-                "playwright".to_string(),
-                "install".to_string(),
-                "chromium".to_string(),
-            ],
-        ));
+    // After any pip step: it may be what provides Playwright.
+    if needs_playwright && !chromium_present {
+        steps.push(playwright_install_chromium(python));
     }
-    Some(steps)
+    steps
 }
 
 /// Runs each `(label, argv)` step in turn, streaming its merged
@@ -264,6 +389,9 @@ pub fn run_commands(
 /// job body: runs `commands` via [`run_commands`], emitting each line
 /// as `{"line": ...}` on `job`.
 pub fn run_install_job(job: &Arc<Job>, commands: &[(String, Vec<String>)]) -> Result<(), String> {
+    if commands.is_empty() {
+        job.emit(json!({ "line": "Already installed; nothing to do." }));
+    }
     run_commands(commands, |line| job.emit(json!({ "line": line })))
 }
 
@@ -1342,7 +1470,118 @@ mod tests {
     #[test]
     fn install_commands_is_empty_when_the_connector_declares_nothing() {
         let rc = fake_rc(&[], false);
-        assert_eq!(install_commands(&rc), Some(Vec::new()));
+        assert_eq!(install_commands(&rc), Ok(Vec::new()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn chromium_probe_follows_exit_status_and_is_bounded() {
+        let dir = temp_dir("chromium-probe");
+        let yes = write_script(&dir, "yes.sh", "exit 0");
+        let no = write_script(&dir, "no.sh", "exit 1");
+        let short = std::time::Duration::from_millis(300);
+        assert_eq!(
+            probe_chromium(&yes.to_string_lossy(), short),
+            Probe::Present
+        );
+        assert_eq!(probe_chromium(&no.to_string_lossy(), short), Probe::Absent);
+        // The hanging script starts a grandchild that writes a marker if it
+        // survives; the whole process group must be gone after the timeout.
+        let marker = dir.join("survived");
+        let hang = write_script(
+            &dir,
+            "hang.sh",
+            &format!("(sleep 1; echo x > '{}') &\nsleep 30", marker.display()),
+        );
+        let started = std::time::Instant::now();
+        assert_eq!(
+            probe_chromium(&hang.to_string_lossy(), short),
+            Probe::TimedOut
+        );
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "killed on timeout"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        assert!(!marker.exists(), "the probe's descendants were killed too");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_stalled_cleanup_helper_cannot_block_the_caller() {
+        let started = std::time::Instant::now();
+        run_bounded(
+            Command::new("sleep").arg("30"),
+            std::time::Duration::from_millis(200),
+        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn chromium_probe_rejects_a_directory_and_a_non_executable_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_dir("chromium-fake-pw");
+        let pkg = dir.join("playwright");
+        std::fs::create_dir_all(&pkg).unwrap();
+        std::fs::write(pkg.join("__init__.py"), "").unwrap();
+        std::fs::write(
+            pkg.join("sync_api.py"),
+            "import contextlib, os\n\
+             class _C:\n executable_path = os.environ['FAKE_CHROMIUM']\n\
+             class _P: chromium = _C()\n\
+             @contextlib.contextmanager\n\
+             def sync_playwright():\n yield _P()\n",
+        )
+        .unwrap();
+        let exe = dir.join("chrome");
+        std::fs::write(&exe, "").unwrap();
+        let probe = |target: &std::path::Path| {
+            let py = write_script(
+                &dir,
+                "py.sh",
+                &format!(
+                    "PYTHONPATH='{}' FAKE_CHROMIUM='{}' exec python3 \"$@\"",
+                    dir.display(),
+                    target.display()
+                ),
+            );
+            probe_chromium(&py.to_string_lossy(), std::time::Duration::from_secs(10))
+                == Probe::Present
+        };
+        if Command::new("python3").arg("--version").output().is_err() {
+            return; // no Python here
+        }
+        assert!(!probe(&dir), "a directory");
+        assert!(!probe(&exe), "a file without the execute bit");
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(probe(&exe), "a runnable file");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn install_steps_cover_preinstalled_missing_and_pip_cases() {
+        let reqs = ["foo".to_string()];
+        let labels =
+            |s: Vec<(String, Vec<String>)>| s.into_iter().map(|(l, _)| l).collect::<Vec<_>>();
+        assert!(
+            install_steps("py", &[], true, true).is_empty(),
+            "read-only image"
+        );
+        assert_eq!(
+            labels(install_steps("py", &[], true, false)),
+            ["playwright install chromium"]
+        );
+        // pip requirements always run first, and Chromium follows regardless of the probe.
+        assert_eq!(
+            labels(install_steps("py", &reqs, true, false)),
+            ["pip install foo", "playwright install chromium"]
+        );
+        assert_eq!(
+            labels(install_steps("py", &reqs, false, false)),
+            ["pip install foo"]
+        );
     }
 
     #[test]
