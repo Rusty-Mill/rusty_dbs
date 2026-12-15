@@ -543,12 +543,11 @@ label.inline input { width: auto; }
 .item-card {
   background: var(--panel);
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: 14px;
   overflow: hidden;
   cursor: pointer;
   display: flex;
   flex-direction: column;
-  box-shadow: var(--shadow);
 }
 .item-card:hover { border-color: var(--accent); }
 .item-card.deleted { opacity: 0.55; }
@@ -977,3 +976,9 @@ label a.tag:hover { text-decoration: underline; }
 .cover-foot .when.err { color: var(--err); font-weight: 600; }
 .section-label { font-size: 13px; font-weight: 650; color: var(--text-2); margin: 0 0 10px; }
 @media (prefers-reduced-motion: reduce) { .cover:hover { transform: none; } }
+
+/* Two-column form on wide screens; checkboxes and actions span both columns. */
+form.card.pad.form-grid { max-width: 720px; display: grid; grid-template-columns: 1fr 1fr; gap: 14px 18px; }
+.form-grid .full { grid-column: 1 / -1; }
+@media (max-width: 640px) { form.form-grid { grid-template-columns: 1fr; } }
+.item-source { font-weight: 600; color: var(--text-2); }
