@@ -77,6 +77,20 @@ pub fn playwright_present() -> bool {
     find_python().is_some_and(playwright_importable)
 }
 
+/// Whether Playwright's Chromium is already installed for `python` (so a
+/// read-only image that ships it has nothing to install, and
+/// `playwright install` would only fail creating its lock directory).
+fn chromium_installed(python: &str) -> bool {
+    const PROBE: &str = "import os, sys\nfrom playwright.sync_api import sync_playwright\n\
+        with sync_playwright() as p:\n sys.exit(0 if os.path.exists(p.chromium.executable_path) else 1)";
+    no_console_window(&mut Command::new(python))
+        .args(["-c", PROBE])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
 /// Whether `python` can import the Playwright package.
 fn playwright_importable(python: &str) -> bool {
     no_console_window(&mut Command::new(python))
@@ -197,17 +211,9 @@ pub fn install_commands(rc: &RegisteredConnector) -> Option<Vec<(String, Vec<Str
         argv.extend(reqs.iter().cloned());
         steps.push((format!("pip install {}", reqs.join(" ")), argv));
     }
-    if needs_playwright {
-        steps.push((
-            "playwright install chromium".to_string(),
-            vec![
-                python.to_string(),
-                "-m".to_string(),
-                "playwright".to_string(),
-                "install".to_string(),
-                "chromium".to_string(),
-            ],
-        ));
+    // After any pip step: it may be what provides Playwright.
+    if needs_playwright && !(reqs.is_empty() && chromium_installed(python)) {
+        steps.push(playwright_install_chromium(python));
     }
     Some(steps)
 }
@@ -264,6 +270,9 @@ pub fn run_commands(
 /// job body: runs `commands` via [`run_commands`], emitting each line
 /// as `{"line": ...}` on `job`.
 pub fn run_install_job(job: &Arc<Job>, commands: &[(String, Vec<String>)]) -> Result<(), String> {
+    if commands.is_empty() {
+        job.emit(json!({ "line": "Already installed; nothing to do." }));
+    }
     run_commands(commands, |line| job.emit(json!({ "line": line })))
 }
 
@@ -1343,6 +1352,17 @@ mod tests {
     fn install_commands_is_empty_when_the_connector_declares_nothing() {
         let rc = fake_rc(&[], false);
         assert_eq!(install_commands(&rc), Some(Vec::new()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn chromium_installed_follows_the_probes_exit_status() {
+        let dir = temp_dir("chromium-probe");
+        let yes = write_script(&dir, "yes.sh", "exit 0");
+        let no = write_script(&dir, "no.sh", "exit 1");
+        assert!(chromium_installed(&yes.to_string_lossy()));
+        assert!(!chromium_installed(&no.to_string_lossy()));
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
