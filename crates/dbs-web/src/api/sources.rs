@@ -193,6 +193,50 @@ pub(super) async fn update_source(
     Ok(Json(json!({"name": name, "enabled": enabled})))
 }
 
+/// Request body for `PUT /api/sources/:name/settings`: the whole editable
+/// part of a source (the same fields `POST /api/sources` takes, minus the
+/// name and type, which can't change).
+#[derive(Deserialize)]
+pub(super) struct SourceSettingsRequest {
+    #[serde(default)]
+    options: HashMap<String, Value>,
+    #[serde(default)]
+    store_media: bool,
+    #[serde(default)]
+    max_media_mb: u32,
+    #[serde(default)]
+    requires_vpn: bool,
+}
+
+/// `PUT /api/sources/:name/settings` — bridges
+/// `BackupService::update_source_settings`, rewriting the source's options
+/// and media flags in the config file in place.
+pub(super) async fn update_source_settings(
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+    Json(body): Json<SourceSettingsRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let config = state.config.current();
+    let name_for_task = name.clone();
+    let settings = SourceSettings {
+        options: body.options,
+        store_media: body.store_media,
+        max_media_mb: body.max_media_mb,
+        requires_vpn: body.requires_vpn,
+    };
+    tokio::task::spawn_blocking(move || -> Result<(), DbsError> {
+        let mut storage = open_storage(&config)?;
+        let (registry, _report) = build_registry(&config);
+        let runner = SubprocessRunner::new(&config);
+        let service = BackupService::new(&mut storage, &config, &registry, &runner);
+        service.update_source_settings(&name_for_task, &settings)
+    })
+    .await
+    .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
+    reload_config(&state)?;
+    Ok(Json(json!({"name": name})))
+}
+
 // -- secrets (issue #173) ------------------------------------------------
 
 /// `type -> secret_keys` for every registered connector.

@@ -163,6 +163,10 @@ impl<'a> BackupService<'a> {
                 sc.schedule.clone().map(Value::from).unwrap_or(Value::Null),
             );
             row.insert("backed_up".to_string(), Value::from(backed_up));
+            row.insert("options".to_string(), serde_json::json!(sc.options));
+            row.insert("store_media".to_string(), Value::from(sc.store_media));
+            row.insert("max_media_mb".to_string(), Value::from(sc.max_media_mb));
+            row.insert("requires_vpn".to_string(), Value::from(sc.requires_vpn));
             out.push(row);
         }
         Ok(out)

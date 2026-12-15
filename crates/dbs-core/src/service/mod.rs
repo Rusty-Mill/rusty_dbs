@@ -61,6 +61,7 @@ mod test_support;
 
 pub use backup::{BackupAllOptions, BackupSourceOptions};
 pub use runner::{ConnectorRunOutcome, ConnectorRunner, ProgressSink, UnimplementedRunner};
+pub use sources::SourceSettings;
 
 pub(super) fn run_status_str(status: RunStatus) -> &'static str {
     match status {

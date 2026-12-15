@@ -20,7 +20,7 @@ use toml::Value;
 
 use crate::errors::DbsError;
 
-const RESERVED_SOURCE_KEYS: &[&str] = &[
+pub(crate) const RESERVED_SOURCE_KEYS: &[&str] = &[
     "type",
     "enabled",
     "schedule",
