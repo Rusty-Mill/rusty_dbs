@@ -395,33 +395,32 @@
           <h2>Export</h2>
           <span class="desc">Portable bundles of any slice of the library</span>
         </div>
-        <form id="export-form" class="card pad form">
-          <label>Format <select id="export-format"></select></label>
-          <label>Source(s) <input id="export-source" placeholder="comma,separated (optional)" /></label>
-          <label>Type(s) <input id="export-type" placeholder="comma,separated (optional)" /></label>
+        <form id="export-form" class="card pad form form-grid">
+          <label class="full">Format <select id="export-format"></select></label>
+          <label>Sources <input id="export-source" placeholder="All sources (or comma-separated names)" /></label>
+          <label>Item types <input id="export-type" placeholder="All types (or comma-separated)" /></label>
           <label>Since <input id="export-since" type="date" /></label>
           <label>Until <input id="export-until" type="date" /></label>
-          <label class="check"><input type="checkbox" id="export-deleted" /> Include deleted</label>
-          <label class="check"><input type="checkbox" id="export-revisions" /> Include revisions (archive)</label>
-          <label class="check"><input type="checkbox" id="export-noraw" /> Omit raw payloads</label>
-          <div class="row"><button type="submit" class="btn primary">Download export</button></div>
+          <label class="check full"><input type="checkbox" id="export-deleted" /> Include deleted items</label>
+          <label class="check"><input type="checkbox" id="export-revisions" /> Include earlier versions of changed items</label>
+          <label class="check"><input type="checkbox" id="export-noraw" /> Leave out original raw data (smaller file)</label>
+          <div class="row full"><button type="submit" class="btn primary">Download export</button></div>
         </form>
 
         <div class="view-head" style="margin-top:1.5rem;">
           <h2>Notes export</h2>
           <span class="desc">One Markdown note per item, written into a watched folder (e.g. remind_me)</span>
         </div>
-        <p class="muted hint-line">Writes loose <code>.md</code> notes into a directory on this machine instead of
-          downloading a bundle — for a downstream tool that watches a folder for new files. Incremental by
-          default: only items created or updated since the last successful run are (re-)written.</p>
-        <form id="notes-export-form" class="card pad form">
-          <label>Output directory <input id="notes-export-dir" required placeholder="e.g. /path/to/watched/folder (server host path; C:\watched\folder on Windows)" /></label>
-          <label>Source(s) <input id="notes-export-source" placeholder="comma,separated (optional)" /></label>
-          <label>Type(s) <input id="notes-export-type" placeholder="comma,separated (optional)" /></label>
+        <p class="muted hint-line">Saves each item as a <code>.md</code> file in a folder on the machine running dbs, for apps that read notes from a folder.
+          After the first run it only writes items that are new or changed.</p>
+        <form id="notes-export-form" class="card pad form form-grid">
+          <label class="full">Output directory <input id="notes-export-dir" required placeholder="Folder on the dbs machine, e.g. /home/me/notes" /></label>
+          <label>Sources <input id="notes-export-source" placeholder="All sources (or comma-separated names)" /></label>
+          <label>Item types <input id="notes-export-type" placeholder="All types (or comma-separated)" /></label>
           <label>Since <input id="notes-export-since" type="date" /></label>
-          <label class="check"><input type="checkbox" id="notes-export-full" /> Full (ignore incremental state)</label>
-          <div class="row">
-            <button type="submit" class="btn primary">Write notes</button>
+          <label class="check"><input type="checkbox" id="notes-export-full" /> Rewrite everything (ignore what was already exported)</label>
+          <div class="row full">
+            <button type="submit" class="btn primary">Write notes to folder</button>
             <span id="notes-export-result" class="result"></span>
           </div>
         </form>

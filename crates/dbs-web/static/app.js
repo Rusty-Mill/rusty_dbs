@@ -283,8 +283,9 @@ function sourceRow(s, { compact = false } = {}) {
   row.append(el("span", { className: "sname", textContent: s.name }));
   row.append(el("span", { className: "stype", textContent: s.type }));
   if (s.requires_vpn) row.append(el("span", { className: "badge info vpn-pill", textContent: "VPN" }));
-  if (s.due_now) row.append(el("span", { className: "badge warn", textContent: "due now" }));
-  row.append(s.last_run_status ? badge(s.last_run_status) : badge("", s.enabled ? "no runs yet" : "disabled"));
+  // One status pill: never-run sources read "not backed up yet", not "due now" + "no runs yet".
+  if (s.due_now && s.last_run_status) row.append(el("span", { className: "badge warn", textContent: "due now" }));
+  row.append(s.last_run_status ? badge(s.last_run_status) : badge("", s.enabled ? "not backed up yet" : "disabled"));
   const nextDue = !compact && !s.due_now && s.next_due_at
     ? ` · due ${fmtWhen(s.next_due_at)}` : "";
   row.append(el("span", {
@@ -744,7 +745,7 @@ function itemCard(it) {
   const body = el("div", { className: "item-card-body" });
   body.append(el("div", { className: "item-title", textContent: it.title || "(untitled)" }));
   const meta = el("div", { className: "item-meta" });
-  meta.append(el("span", { className: "mono", textContent: it.source }));
+  meta.append(el("span", { className: "item-source", textContent: it.source }));
   const tag = listTag(it);
   if (tag) meta.append(el("span", { className: "badge neutral", textContent: tag }));
   if (it.created_at) meta.append(el("span", { className: "mono", textContent: fmtStamp(it.created_at).slice(0, 10) }));
