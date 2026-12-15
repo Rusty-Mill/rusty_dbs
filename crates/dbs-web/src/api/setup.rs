@@ -43,8 +43,7 @@ pub(super) async fn install_connector(
             let rc = registry
                 .get(&type_for_job)
                 .ok_or_else(|| format!("no such connector: {type_for_job:?}"))?;
-            let commands = crate::setup::install_commands(rc)
-                .ok_or_else(|| "no Python interpreter found on PATH to install with".to_string())?;
+            let commands = crate::setup::install_commands(rc)?;
             crate::setup::run_install_job(&job, &commands)
         });
     match result {
