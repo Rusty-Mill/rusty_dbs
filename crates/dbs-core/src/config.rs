@@ -20,7 +20,7 @@ use toml::Value;
 
 use crate::errors::DbsError;
 
-const RESERVED_SOURCE_KEYS: &[&str] = &[
+pub(crate) const RESERVED_SOURCE_KEYS: &[&str] = &[
     "type",
     "enabled",
     "schedule",
@@ -352,7 +352,7 @@ fn expand_env_str(s: &str) -> String {
 /// Rejects a config that inlines what looks like a secret value: a
 /// non-empty string whose key contains one of [`SECRET_KEY_HINTS`] and
 /// doesn't end in `_env`.
-fn reject_inline_secrets(value: &Value, path: &str) -> Result<(), DbsError> {
+pub(crate) fn reject_inline_secrets(value: &Value, path: &str) -> Result<(), DbsError> {
     match value {
         Value::Table(t) => {
             for (k, v) in t {

@@ -3,7 +3,7 @@
 // --- tiny helpers ----------------------------------------------------------
 
 const $ = (sel) => document.querySelector(sel);
-const $$ = (sel) => Array.from(document.querySelectorAll(sel));
+const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 const el = (tag, props = {}, ...kids) => {
   const n = document.createElement(tag);
   for (const [k, v] of Object.entries(props)) {
@@ -112,20 +112,23 @@ const fmtStamp = (iso) => (iso || "").replace("T", " ").slice(0, 19);
 
 const TAB_TITLES = {
   dashboard: "Overview", browse: "Library", history: "Activity",
-  sources: "Sources", add: "Add source", connectors: "Connectors",
-  secrets: "API keys", export: "Export", research: "Research", verify: "Verify",
+  sources: "Sources", add: "Add source", settings: "Settings / Sources", connectors: "Settings / Connectors",
+  secrets: "Settings / API keys", export: "Export", research: "Research", verify: "Settings / Verify",
 };
 
 const LOADERS = {};
+// The Advanced panels share one sidebar entry ("Settings") and a sub-nav bar.
+const SETTINGS_TABS = ["settings", "connectors", "secrets", "verify"];
 function switchTab(tab) {
   closeMobileSidebar();
-  // "Add source" lives under Sources in the nav.
-  const navTab = tab === "add" ? "sources" : tab;
+  // "Add source" lives under Sources in the nav; Advanced panels under Settings.
+  const navTab = tab === "add" ? "sources" : SETTINGS_TABS.includes(tab) ? "settings" : tab;
+  $("#settings-bar").classList.toggle("hidden", !SETTINGS_TABS.includes(tab));
+  $$("#settings-bar button").forEach((b) => b.classList.toggle("on", b.dataset.goto === tab));
   // Source sub-links all share data-tab="source" — match on the source name too.
   $$(".nav-item").forEach((b) => b.classList.toggle("active",
     b.dataset.tab === navTab && (navTab !== "source" || b.dataset.source === SOURCE_PAGE.name)));
   $$(".tab").forEach((s) => s.classList.toggle("hidden", s.id !== "tab-" + tab));
-  if ($(`#nav-advanced [data-tab="${navTab}"]`)) $("#nav-advanced").open = true;
   const crumb = tab === "source"
     ? `Library / ${SOURCE_PAGE.name}`
     : (TAB_TITLES[tab] || tab);
@@ -1699,6 +1702,83 @@ async function loadAddForm() {
 }
 LOADERS.add = loadAddForm;
 
+// --- settings: edit each configured source's options in place ---------------
+// Reuses the add-source schema form (renderSchemaFields/readOptions); saving
+// PUTs the whole editable block to /api/sources/:name/settings.
+
+// Options the schema form has no field for (kept in a JSON box so a save
+// never silently drops them).
+function extraOptions(options, schema) {
+  const known = (schema && schema.properties) || {};
+  return Object.fromEntries(Object.entries(options || {}).filter(([k]) => !(k in known)));
+}
+
+function settingsCard(src) {
+  if (src.options == null) {
+    return el("div", { className: "card pad" },
+      el("h3", { className: "card-title", textContent: `${src.name} · ${src.type}` }),
+      el("p", { className: "muted", textContent: "Options can't be read safely from the config file right now, so editing is disabled." }));
+  }
+  const form = el("form", { className: "card pad form" });
+  const req = el("div", { className: "form" });
+  const opt = el("div", { className: "form" });
+  const media = el("input", { type: "checkbox", checked: !!src.store_media });
+  const vpn = el("input", { type: "checkbox", checked: !!src.requires_vpn });
+  const maxMb = el("input", { type: "number", min: "0", value: src.max_media_mb || 0 });
+  const extra = el("textarea", { rows: 3, value: JSON.stringify(extraOptions(src.options, CONNECTOR_SCHEMAS[src.type])) });
+  if (extra.value === "{}") extra.value = "";
+  const result = el("span", { className: "result" });
+  renderSchemaFields(src.type, req, opt, src.options || {});
+  form.append(
+    el("h3", { className: "card-title", textContent: `${src.name} · ${src.type}` }),
+    req,
+    el("details", {}, el("summary", { textContent: "More options" }),
+      el("div", { className: "form more-body" },
+        opt,
+        el("label", { className: "check" }, media, document.createTextNode(" Store media bytes in the database")),
+        el("label", { className: "check" }, vpn, document.createTextNode(" Requires VPN")),
+        el("label", {}, document.createTextNode("Max media size per file (MB, 0 = no limit)"), maxMb),
+        el("label", {}, document.createTextNode("Extra options as JSON"), extra))),
+    el("div", { className: "row" }, el("button", { type: "submit", className: "btn primary small", textContent: "Save" }), result),
+  );
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    result.textContent = "";
+    try {
+      const body = JSON.stringify({
+        options: readOptions(form, extra.value),
+        store_media: media.checked,
+        requires_vpn: vpn.checked,
+        max_media_mb: parseInt(maxMb.value || "0", 10),
+      });
+      await api(`/api/sources/${encodeURIComponent(src.name)}/settings`, { method: "PUT", body });
+      result.textContent = "Saved";
+      result.className = "result";
+    } catch (err) {
+      result.textContent = err.message;
+      result.className = "result st-failed";
+    }
+  });
+  return form;
+}
+
+async function loadSettings() {
+  const list = $("#settings-list");
+  try {
+    const [conns, sources] = await Promise.all([api("/api/connectors"), api("/api/sources")]);
+    CONNECTOR_SCHEMAS = {};
+    conns.forEach((c) => { CONNECTOR_SCHEMAS[c.type] = c.config_schema || {}; });
+    list.innerHTML = "";
+    if (!sources.length) {
+      list.append(el("p", { className: "muted", textContent: "No sources yet. Add one from Sources." }));
+      return;
+    }
+    sources.forEach((src) => list.append(settingsCard(src)));
+  } catch (e) { toast(e.message, "err"); }
+}
+LOADERS.settings = loadSettings;
+$("#refresh-settings").addEventListener("click", loadSettings);
+
 function showAddStep(step) {
   $("#add-pick").classList.toggle("hidden", step !== "pick");
   $("#add-form").classList.toggle("hidden", step !== "form");
@@ -1863,9 +1943,7 @@ function humanize(key) {
 
 // Required options up front; everything optional (with defaults) folds
 // under "More options" so the first screen stays short.
-function renderSchemaFields(type) {
-  const req = $("#add-schema");
-  const opt = $("#add-schema-optional");
+function renderSchemaFields(type, req = $("#add-schema"), opt = $("#add-schema-optional"), values = {}) {
   req.innerHTML = "";
   opt.innerHTML = "";
   const schema = CONNECTOR_SCHEMAS[type] || {};
@@ -1878,48 +1956,70 @@ function renderSchemaFields(type) {
     const help = spec.description ? el("span", { className: "tag", textContent: spec.description }) : document.createTextNode("");
     if (kind === "boolean") {
       const input = el("input", { type: "checkbox", dataset: { key, kind: "boolean" } });
-      if (spec.default === true) input.checked = true;
+      input.checked = (key in values ? values[key] : spec.default) === true;
       box.append(el("label", { className: "check" }, input, document.createTextNode(" " + labelTxt), help));
       return;
     }
     let input;
     if (kind === "integer" || kind === "number") {
       input = el("input", { type: "number", dataset: { key, kind } });
-      if (spec.default != null) input.value = spec.default;
+      if (key in values) input.value = values[key];
+      else if (spec.default != null) input.value = spec.default;
     } else if (kind === "array") {
       // Left blank so the connector's own default applies; the default
       // is shown as the placeholder.
       input = el("input", { type: "text", placeholder: "comma, separated", dataset: { key, kind: "array" } });
       if (Array.isArray(spec.default)) input.placeholder = spec.default.join(", ");
+      if (Array.isArray(values[key])) {
+        input.value = values[key].join(", ");
+        // Untouched fields keep their exact stored array (elements may contain commas).
+        input.dataset.orig = JSON.stringify(values[key]);
+        input.dataset.shown = input.value;
+      }
     } else {
       input = el("input", { type: "text", dataset: { key, kind: "string" } });
-      if (spec.default != null) input.value = spec.default;
+      if (key in values) input.value = values[key];
+      else if (spec.default != null) input.value = spec.default;
     }
     if (required.has(key)) input.required = true;
     box.append(el("label", {}, document.createTextNode(labelTxt), input, help));
   });
 }
 
-function collectOptions() {
+// Turns one schema input's raw string into the typed option value, or
+// `undefined` to leave it unset so the connector default applies.
+function coerceOption(kind, raw) {
+  const v = raw.trim();
+  if (v === "") return undefined;
+  if (kind === "integer") return parseInt(v, 10);
+  if (kind === "number") return parseFloat(v);
+  if (kind === "array") return v.split(",").map((s) => s.trim()).filter(Boolean);
+  return v;
+}
+
+// Reads every schema field under `root`; `extraJson` (explicit) wins.
+function readOptions(root, extraJson) {
   const options = {};
-  $$("#add-form [data-key]").forEach((input) => {
+  $$("[data-key]", root).forEach((input) => {
     const { key, kind } = input.dataset;
     if (kind === "boolean") { options[key] = input.checked; return; }
-    const v = input.value.trim();
-    if (v === "") return; // let the connector default apply
-    if (kind === "integer") options[key] = parseInt(v, 10);
-    else if (kind === "number") options[key] = parseFloat(v);
-    else if (kind === "array") options[key] = v.split(",").map((s) => s.trim()).filter(Boolean);
-    else options[key] = v;
+    if (input.dataset.orig && input.value === input.dataset.shown) {
+      options[key] = JSON.parse(input.dataset.orig);
+      return;
+    }
+    const v = coerceOption(kind, input.value);
+    if (v !== undefined) options[key] = v;
   });
-  const advanced = $("#add-options").value.trim();
-  if (advanced) {
-    let parsed;
-    try { parsed = JSON.parse(advanced); }
+  const extra = extraJson.trim();
+  if (extra) {
+    try { Object.assign(options, JSON.parse(extra)); }
     catch (e) { throw new Error("Extra options is not valid JSON: " + e.message); }
-    Object.assign(options, parsed); // explicit JSON wins
   }
   return options;
+}
+
+function collectOptions() {
+  return readOptions($("#add-form"), $("#add-options").value);
 }
 
 $("#add-form").addEventListener("submit", async (e) => {

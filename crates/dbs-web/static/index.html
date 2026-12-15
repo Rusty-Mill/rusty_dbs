@@ -58,23 +58,11 @@
         Research
       </button>
 
-      <!-- Rarely needed once setup is done: Add source covers installing,
-           keys and logins, so these stay one click away but folded. -->
-      <details class="nav-advanced" id="nav-advanced">
-        <summary class="nav-group-label">Advanced</summary>
-        <button class="nav-item" data-tab="connectors">
-          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M6 2.5v4M10 2.5v4M4 6.5h8v2.2a4 4 0 0 1-8 0V6.5ZM8 12.7v1.8"/></svg>
-          Connectors
-        </button>
-        <button class="nav-item" data-tab="secrets">
-          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="5.4" cy="10.6" r="3.4"/><path d="M7.9 8.1 13.5 2.5M11 5l2 2"/></svg>
-          API keys
-        </button>
-        <button class="nav-item" data-tab="verify">
-          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M8 1.8 13.5 4v4c0 3.2-2.3 5.4-5.5 6.2C4.8 13.4 2.5 11.2 2.5 8V4L8 1.8Z"/><path d="m5.8 8 1.6 1.6 2.9-3"/></svg>
-          Verify
-        </button>
-      </details>
+      <div class="nav-group-label">Advanced</div>
+      <button class="nav-item" data-tab="settings">
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M3.6 12.4l1.1-1.1M11.3 4.7l1.1-1.1"/></svg>
+        Settings
+      </button>
     </nav>
 
     <div class="sidebar-foot" id="meta"></div>
@@ -119,6 +107,14 @@
         </div>
         <pre id="setup-log" class="log"></pre>
       </section>
+
+      <!-- ============ Settings: sub-navigation over the Advanced panels ============ -->
+      <div class="seg hidden" id="settings-bar" role="tablist" aria-label="Settings">
+        <button type="button" data-goto="settings">Sources</button>
+        <button type="button" data-goto="connectors">Connectors</button>
+        <button type="button" data-goto="secrets">API keys</button>
+        <button type="button" data-goto="verify">Verify</button>
+      </div>
 
       <!-- ============ Overview ============ -->
       <section id="tab-dashboard" class="tab">
@@ -353,6 +349,16 @@
 
         <!-- Step 3: done, with the obvious next actions -->
         <div id="add-done" class="card pad hidden"></div>
+      </section>
+
+      <!-- ============ Settings: per-source configuration ============ -->
+      <section id="tab-settings" class="tab hidden">
+        <div class="view-head">
+          <h2>Settings</h2>
+          <span class="desc">Per-source options, saved to the config file</span>
+          <div class="actions"><button id="refresh-settings" class="btn small">Refresh</button></div>
+        </div>
+        <div id="settings-list"></div>
       </section>
 
       <!-- ============ Connectors ============ -->

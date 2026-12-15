@@ -456,10 +456,27 @@ pub(super) async fn patch_json(
     path: &str,
     body: serde_json::Value,
 ) -> (StatusCode, serde_json::Value) {
+    send_json("PATCH", router, path, body).await
+}
+
+pub(super) async fn put_json(
+    router: Router,
+    path: &str,
+    body: serde_json::Value,
+) -> (StatusCode, serde_json::Value) {
+    send_json("PUT", router, path, body).await
+}
+
+async fn send_json(
+    method: &str,
+    router: Router,
+    path: &str,
+    body: serde_json::Value,
+) -> (StatusCode, serde_json::Value) {
     let response = router
         .oneshot(
             Request::builder()
-                .method("PATCH")
+                .method(method)
                 .uri(path)
                 .header(header::HOST, "127.0.0.1")
                 .header(header::CONTENT_TYPE, "application/json")

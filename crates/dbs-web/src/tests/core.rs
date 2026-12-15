@@ -520,3 +520,77 @@ async fn api_update_source_flips_the_enabled_flag() {
 }
 
 // -- /api/secrets (issue #173) ---------------------------------------
+
+#[tokio::test]
+async fn api_put_source_settings_persists_options_and_lists_them_back() {
+    let config = config_dir_with_a_source("settings", "a", "fixture", true);
+    let config_path = config.source_path.clone().unwrap();
+    let app = router(
+        None,
+        ServeOptions {
+            config,
+            allow_setup: true,
+            schedule: false,
+            public_origin: None,
+        },
+    );
+    let (status, body) = put_json(
+        app.clone(),
+        "/api/sources/a/settings",
+        serde_json::json!({"options": {"collection": "9"}, "store_media": true, "max_media_mb": 25}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let parsed = dbs_core::load_config(&config_path).unwrap();
+    assert_eq!(
+        parsed.sources["a"].options["collection"].as_str(),
+        Some("9")
+    );
+    assert!(parsed.sources["a"].store_media);
+    assert!(parsed.sources["a"].enabled, "enabled must be untouched");
+
+    let (_, listed) = get_json(app.clone(), "/api/sources").await;
+    assert_eq!(listed[0]["options"]["collection"], "9");
+    assert_eq!(listed[0]["max_media_mb"], 25);
+
+    let (status, _) = put_json(
+        app,
+        "/api/sources/a/settings",
+        serde_json::json!({"options": {"type": "x"}}),
+    )
+    .await;
+    assert!(!status.is_success());
+}
+
+#[tokio::test]
+async fn api_sources_lists_env_references_unexpanded_and_round_trips_them() {
+    std::env::set_var("DBS_TEST_SETTINGS_REF", "expanded-value");
+    let config = config_dir_with_a_source("envref", "a", "fixture", true);
+    let config_path = config.source_path.clone().unwrap();
+    let app = router(
+        None,
+        ServeOptions {
+            config,
+            allow_setup: true,
+            schedule: false,
+            public_origin: None,
+        },
+    );
+    let (status, _) = put_json(
+        app.clone(),
+        "/api/sources/a/settings",
+        serde_json::json!({"options": {"collection": "${DBS_TEST_SETTINGS_REF}"}}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, listed) = get_json(app, "/api/sources").await;
+    assert_eq!(
+        listed[0]["options"]["collection"],
+        "${DBS_TEST_SETTINGS_REF}"
+    );
+    let text = std::fs::read_to_string(&config_path).unwrap();
+    assert!(
+        text.contains("${DBS_TEST_SETTINGS_REF}") && !text.contains("expanded-value"),
+        "{text}"
+    );
+}

@@ -10,6 +10,9 @@ yet, so everything so far is under Unreleased.
 
 ## [Unreleased]
 
+### Added
+- **Settings page**: the sidebar's Advanced items (Connectors, API keys, Verify) now sit behind one Settings entry with a sub-nav, plus a new per-source panel that edits connector options, media flags and VPN in place (`PUT /api/sources/:name/settings`; `GET /api/sources` now returns each source's options). Reuses the Add source schema form.
+
 ### Fixed
 - **Dependency install on a read-only Python env**: when `pip` fails with a read-only file system (e.g. a venv baked into a container image), the install error now says to create a writable venv and put it first on `PATH` (fixed text, pip output still never echoed).
 

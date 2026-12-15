@@ -24,12 +24,14 @@ use std::time::Duration;
 use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, RawQuery, State};
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Json, Redirect, Response};
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, post, put};
 use axum::Router;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use dbs_core::service::{BackupAllOptions, BackupService, BackupSourceOptions, ProgressSink};
+use dbs_core::service::{
+    BackupAllOptions, BackupService, BackupSourceOptions, ProgressSink, SourceSettings,
+};
 use dbs_core::{
     get_exporter, in_named_netns, named_netns_exists, AuthCapture, CancelToken, DbsError,
     ExportQuery, ItemRow, ProgressEvent, SqliteStorage, Storage, SubprocessRunner, VpnGuard,
@@ -134,6 +136,7 @@ pub(crate) fn router() -> Router<AppState> {
             "/api/sources/:name",
             delete(delete_source).patch(update_source),
         )
+        .route("/api/sources/:name/settings", put(update_source_settings))
         .route("/api/sources/:name/tags", get(source_tags))
         .route("/api/secrets", get(secrets).post(set_secret))
         .route("/api/secrets/:name", delete(delete_secret))

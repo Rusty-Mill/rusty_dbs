@@ -944,3 +944,4 @@ label a.tag:hover { text-decoration: underline; }
 }
 
 #capture-frame { display: block; width: 100%; max-width: 1024px; aspect-ratio: 1024 / 720; background: #111; border: 1px solid var(--border, #444); border-radius: 6px; cursor: pointer; outline-offset: 2px; user-select: none; }
+#settings-bar { margin-bottom: 14px; }

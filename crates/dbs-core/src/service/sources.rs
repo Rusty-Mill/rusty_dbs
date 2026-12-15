@@ -6,6 +6,7 @@ use serde_json::Value;
 
 use super::BackupService;
 use crate::capabilities::AuthCapture;
+use crate::config::{reject_inline_secrets, RESERVED_SOURCE_KEYS};
 use crate::errors::{ConnectorLoadError, DbsError};
 use crate::registry::RegisteredConnector;
 use crate::storage::{ExportQuery, ItemRow};
@@ -338,6 +339,91 @@ impl<'a> BackupService<'a> {
         source.insert("enabled", toml_edit::value(enabled));
         write_config_document(path, &doc)
     }
+
+    /// Replaces a source's editable settings in place (format-preserving,
+    /// like [`Self::set_source_enabled`]): the media flags are overwritten
+    /// and the connector `options` become exactly `settings.options` — any
+    /// other non-reserved key is dropped. Reserved keys (`type`, `enabled`,
+    /// `schedule`, ...) are never touched, so a settings form can't rename
+    /// or retype a source. Does not update `self.config` in memory.
+    pub fn update_source_settings(
+        &self,
+        name: &str,
+        settings: &SourceSettings,
+    ) -> Result<(), DbsError> {
+        if let Some(key) = settings
+            .options
+            .keys()
+            .find(|k| RESERVED_SOURCE_KEYS.contains(&k.as_str()))
+        {
+            return Err(DbsError::Config(format!(
+                "{key:?} is not a connector option and can't be set here"
+            )));
+        }
+        let Some(path) = &self.config.source_path else {
+            return Err(DbsError::Config("no config file to update".to_string()));
+        };
+        if !self.config.sources.contains_key(name) {
+            return Err(DbsError::Config(format!(
+                "source {name:?} is not configured"
+            )));
+        }
+        let mut doc = read_config_document(path)?;
+        // The file may have changed since startup: refuse to edit one that
+        // already fails the inline-secret check, rather than rewrite around it.
+        let current: toml::Value = doc
+            .to_string()
+            .parse()
+            .map_err(|e| DbsError::Config(format!("config file is not valid TOML: {e}")))?;
+        reject_inline_secrets(&current, "")?;
+        let source = doc
+            .get_mut("sources")
+            .and_then(|s| s.as_table_like_mut())
+            .and_then(|sources| sources.get_mut(name))
+            .and_then(|s| s.as_table_like_mut())
+            .ok_or_else(|| {
+                DbsError::Config(format!(
+                    "source {name:?} not found in the config file's [sources] table"
+                ))
+            })?;
+        let stale: Vec<String> = source
+            .iter()
+            .map(|(k, _)| k.to_string())
+            .filter(|k| !RESERVED_SOURCE_KEYS.contains(&k.as_str()))
+            .collect();
+        for key in stale {
+            source.remove(&key);
+        }
+        source.insert("store_media", toml_edit::value(settings.store_media));
+        source.insert(
+            "max_media_mb",
+            toml_edit::value(i64::from(settings.max_media_mb)),
+        );
+        source.insert("requires_vpn", toml_edit::value(settings.requires_vpn));
+        for (key, value) in &settings.options {
+            let parsed = toml_value(value)
+                .parse::<toml_edit::Value>()
+                .map_err(|e| DbsError::Config(format!("option {key:?}: {e}")))?;
+            source.insert(key, toml_edit::Item::Value(parsed));
+        }
+        // Validate the candidate before it touches the file: a rejected
+        // edit must leave the config exactly as it was.
+        let candidate: toml::Value = doc
+            .to_string()
+            .parse()
+            .map_err(|e| DbsError::Config(format!("updated config is not valid TOML: {e}")))?;
+        reject_inline_secrets(&candidate, "")?;
+        write_config_document(path, &doc)
+    }
+}
+
+/// The user-editable part of a source: media flags plus connector options.
+#[derive(Debug, Clone, Default)]
+pub struct SourceSettings {
+    pub options: HashMap<String, Value>,
+    pub store_media: bool,
+    pub max_media_mb: u32,
+    pub requires_vpn: bool,
 }
 
 #[cfg(test)]
@@ -355,6 +441,73 @@ mod tests {
 
     use crate::storage::{BatchResult, PreparedItem, Storage};
     use crate::timeutil::iso_z;
+
+    #[test]
+    fn update_source_settings_replaces_options_and_keeps_reserved_keys() {
+        let dir = restore_temp_dir("update-settings");
+        let config_path = dir.join("dbs.toml");
+        std::fs::write(
+            &config_path,
+            "# keep me\n[sources.a]\ntype = \"raindrop\"\nenabled = false\nold = 1\ncollection = \"1\"\n",
+        )
+        .unwrap();
+        let mut storage = FakeStorage::default();
+        let mut sources = HashMap::new();
+        sources.insert("a".to_string(), test_source_config("a", "raindrop"));
+        let mut config = test_config(sources);
+        config.source_path = Some(config_path.clone());
+        let registry = ConnectorRegistry::from_resolved([]);
+        let runner = ScriptedRunner::success(BatchResult::default(), 0);
+        let service = BackupService::new(&mut storage, &config, &registry, &runner);
+
+        let settings = super::SourceSettings {
+            options: HashMap::from([("collection".to_string(), Value::from("2"))]),
+            store_media: true,
+            max_media_mb: 50,
+            requires_vpn: false,
+        };
+        service.update_source_settings("a", &settings).unwrap();
+        let text = std::fs::read_to_string(&config_path).unwrap();
+        assert!(text.contains("# keep me"), "{text}");
+        assert!(text.contains("enabled = false"), "{text}");
+        assert!(text.contains("collection = \"2\""), "{text}");
+        assert!(text.contains("store_media = true"), "{text}");
+        assert!(text.contains("max_media_mb = 50"), "{text}");
+        assert!(!text.contains("old"), "{text}");
+
+        let mut secret = settings.clone();
+        secret
+            .options
+            .insert("api_key".to_string(), Value::from("s3cret"));
+        let before = std::fs::read_to_string(&config_path).unwrap();
+        assert!(service.update_source_settings("a", &secret).is_err());
+        assert_eq!(std::fs::read_to_string(&config_path).unwrap(), before);
+
+        // Unreadable / malformed / secret-bearing files: refused, bytes unchanged.
+        std::fs::write(&config_path, "[sources.a\nbroken").unwrap();
+        assert!(service.update_source_settings("a", &settings).is_err());
+        assert_eq!(
+            std::fs::read_to_string(&config_path).unwrap(),
+            "[sources.a\nbroken"
+        );
+        std::fs::write(
+            &config_path,
+            "[sources.a]\ntype = \"raindrop\"\napi_key = \"s3cret\"\n",
+        )
+        .unwrap();
+        let before = std::fs::read_to_string(&config_path).unwrap();
+        assert!(service.update_source_settings("a", &settings).is_err());
+        assert_eq!(std::fs::read_to_string(&config_path).unwrap(), before);
+        std::fs::remove_file(&config_path).unwrap();
+        assert!(service.update_source_settings("a", &settings).is_err());
+        assert!(!config_path.exists());
+
+        let mut bad = settings.clone();
+        bad.options.insert("type".to_string(), Value::from("x"));
+        assert!(service.update_source_settings("a", &bad).is_err());
+        assert!(service.update_source_settings("nope", &settings).is_err());
+        std::fs::remove_dir_all(&dir).ok();
+    }
 
     #[test]
     fn add_source_appends_a_toml_block_for_a_registered_type() {
