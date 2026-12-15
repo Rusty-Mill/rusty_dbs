@@ -147,7 +147,39 @@ impl<'a> BackupService<'a> {
     /// `enabled`/`schedule`/`backed_up` (whether it has ever produced a
     /// `sources` row, i.e. run at least once). Mirrors the reference's
     /// `list_sources`.
+    /// Each source's connector options exactly as written in the config
+    /// file, i.e. before `${ENV}` expansion. Empty when there is no readable
+    /// file; callers then fall back to the loaded (expanded) options.
+    fn raw_source_options(&self) -> std::collections::HashMap<String, Value> {
+        let table = self
+            .config
+            .source_path
+            .as_ref()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .and_then(|t| t.parse::<toml::Table>().ok())
+            .and_then(|mut t| match t.remove("sources") {
+                Some(toml::Value::Table(s)) => Some(s),
+                _ => None,
+            })
+            .unwrap_or_default();
+        table
+            .into_iter()
+            .filter_map(|(name, v)| {
+                let toml::Value::Table(src) = v else {
+                    return None;
+                };
+                let opts: serde_json::Map<String, Value> = src
+                    .into_iter()
+                    .filter(|(k, _)| !crate::config::RESERVED_SOURCE_KEYS.contains(&k.as_str()))
+                    .filter_map(|(k, v)| serde_json::to_value(v).ok().map(|v| (k, v)))
+                    .collect();
+                Some((name, Value::Object(opts)))
+            })
+            .collect()
+    }
+
     pub fn list_sources(&self) -> Result<Vec<ItemRow>, DbsError> {
+        let raw = self.raw_source_options();
         let mut names: Vec<&String> = self.config.sources.keys().collect();
         names.sort();
         let mut out = Vec::with_capacity(names.len());
@@ -163,7 +195,13 @@ impl<'a> BackupService<'a> {
                 sc.schedule.clone().map(Value::from).unwrap_or(Value::Null),
             );
             row.insert("backed_up".to_string(), Value::from(backed_up));
-            row.insert("options".to_string(), serde_json::json!(sc.options));
+            // The file's literal options (`${ENV}` references intact), so a
+            // settings round-trip never persists expanded environment values.
+            let options = raw
+                .get(name)
+                .cloned()
+                .unwrap_or_else(|| serde_json::json!(sc.options));
+            row.insert("options".to_string(), options);
             row.insert("store_media".to_string(), Value::from(sc.store_media));
             row.insert("max_media_mb".to_string(), Value::from(sc.max_media_mb));
             row.insert("requires_vpn".to_string(), Value::from(sc.requires_vpn));
