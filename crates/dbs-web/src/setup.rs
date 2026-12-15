@@ -2697,8 +2697,11 @@ class C:
     def add_cookies(s, c): pass
     def close(s): pass
     def cookies(s): return [{'name': 'loid', 'expires': 9e12}]
-class B:
+class Browser:
     version = '1.0.0.0'
+    def close(s): pass
+class B:
+    def launch(s, **k): return Browser()
     def launch_persistent_context(s, **k): return C()
 class P: chromium = B()
 kept = ns['persist_cookies'](P(), ns['Path']('/x'), [{'name': 'rs', 'expires': 1}])
@@ -2797,16 +2800,22 @@ print(type(c).__name__, len(c.pages))
 
     #[test]
     fn a_headless_launch_presents_a_normal_user_agent() {
+        // The fake mirrors Playwright's real API: only a launched Browser has
+        // `version`; BrowserType (what `pw.chromium` is) does not.
         let probe = r#"
 import runpy, sys
 ns = runpy.run_path(sys.argv[1])
 seen = {}
+class Browser:
+    version = "141.0.7390.37"
+    def close(s): pass
 class C:
     pages = [1]
-class B:
-    version = "141.0.7390.37"
+class BrowserType:
+    def launch(s, **k): return Browser()
     def launch_persistent_context(s, **k): seen.update(k); return C()
-class P: chromium = B()
+class P: chromium = BrowserType()
+assert not hasattr(P.chromium, 'version')
 ns['launch'](P(), ns['Path']('/x'), ['chromium'], headless=True)
 ua = seen['user_agent']
 print('Headless' not in ua, ua.startswith('Mozilla/5.0 (') and 'Chrome/141.0.7390.37 Safari' in ua, seen['locale'])

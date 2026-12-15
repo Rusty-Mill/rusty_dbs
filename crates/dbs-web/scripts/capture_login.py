@@ -131,6 +131,24 @@ def open_login_page(page, login_url: str, headless: bool = False) -> None:
         )
 
 
+_VERSION: dict = {}
+
+
+def chromium_version(pw) -> str:
+    """Playwright's Chromium version, e.g. "141.0.7390.37".
+
+    Only a launched `Browser` knows it (`BrowserType` has no `version`), so a
+    throwaway headless browser is started once and the answer kept.
+    """
+    if "v" not in _VERSION:
+        browser = pw.chromium.launch(headless=True)
+        try:
+            _VERSION["v"] = browser.version
+        finally:
+            browser.close()
+    return _VERSION["v"]
+
+
 def browser_user_agent(version: str) -> str:
     """The user agent a normal desktop Chrome of `version` sends.
 
@@ -187,7 +205,7 @@ def launch(pw, profile: Path, channels: list, headless: bool = False):
         )
         if headless:
             kwargs["viewport"] = VIEWPORT
-            kwargs["user_agent"] = browser_user_agent(pw.chromium.version)
+            kwargs["user_agent"] = browser_user_agent(chromium_version(pw))
             kwargs["locale"] = "en-US"
         else:
             kwargs["no_viewport"] = True
