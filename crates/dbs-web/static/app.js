@@ -124,7 +124,11 @@ function switchTab(tab) {
   // "Add source" lives under Sources in the nav; Advanced panels under Settings.
   const navTab = tab === "add" ? "sources" : SETTINGS_TABS.includes(tab) ? "settings" : tab;
   $("#settings-bar").classList.toggle("hidden", !SETTINGS_TABS.includes(tab));
-  $$("#settings-bar button").forEach((b) => b.classList.toggle("on", b.dataset.goto === tab));
+  $$("#settings-bar button").forEach((b) => {
+    const on = b.dataset.goto === tab;
+    b.classList.toggle("on", on);
+    b.setAttribute("aria-selected", on ? "true" : "false");
+  });
   // Source sub-links all share data-tab="source" — match on the source name too.
   $$(".nav-item").forEach((b) => b.classList.toggle("active",
     b.dataset.tab === navTab && (navTab !== "source" || b.dataset.source === SOURCE_PAGE.name)));
@@ -1780,6 +1784,9 @@ function settingsCard(src) {
   if (extra.value === "{}") extra.value = "";
   const result = el("span", { className: "result" });
   renderSchemaFields(src.type, req, opt, src.options || {});
+  if (!req.children.length) {
+    req.append(el("p", { className: "muted hint-line", textContent: "Nothing is required for this source. Open More options to tune it." }));
+  }
   form.append(
     el("h3", { className: "card-title", textContent: `${src.name} · ${src.type}` }),
     req,
