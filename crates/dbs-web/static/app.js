@@ -1965,7 +1965,12 @@ function renderSchemaFields(type, req = $("#add-schema"), opt = $("#add-schema-o
       // is shown as the placeholder.
       input = el("input", { type: "text", placeholder: "comma, separated", dataset: { key, kind: "array" } });
       if (Array.isArray(spec.default)) input.placeholder = spec.default.join(", ");
-      if (Array.isArray(values[key])) input.value = values[key].join(", ");
+      if (Array.isArray(values[key])) {
+        input.value = values[key].join(", ");
+        // Untouched fields keep their exact stored array (elements may contain commas).
+        input.dataset.orig = JSON.stringify(values[key]);
+        input.dataset.shown = input.value;
+      }
     } else {
       input = el("input", { type: "text", dataset: { key, kind: "string" } });
       if (key in values) input.value = values[key];
@@ -1993,6 +1998,10 @@ function readOptions(root, extraJson) {
   $$("[data-key]", root).forEach((input) => {
     const { key, kind } = input.dataset;
     if (kind === "boolean") { options[key] = input.checked; return; }
+    if (input.dataset.orig && input.value === input.dataset.shown) {
+      options[key] = JSON.parse(input.dataset.orig);
+      return;
+    }
     const v = coerceOption(kind, input.value);
     if (v !== undefined) options[key] = v;
   });

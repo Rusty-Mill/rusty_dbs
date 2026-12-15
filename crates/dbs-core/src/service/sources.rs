@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use super::BackupService;
 use crate::capabilities::AuthCapture;
-use crate::config::RESERVED_SOURCE_KEYS;
+use crate::config::{reject_inline_secrets, RESERVED_SOURCE_KEYS};
 use crate::errors::{ConnectorLoadError, DbsError};
 use crate::registry::RegisteredConnector;
 use crate::storage::{ExportQuery, ItemRow};
@@ -399,6 +399,13 @@ impl<'a> BackupService<'a> {
                 .map_err(|e| DbsError::Config(format!("option {key:?}: {e}")))?;
             source.insert(key, toml_edit::Item::Value(parsed));
         }
+        // Validate the candidate before it touches the file: a rejected
+        // edit must leave the config exactly as it was.
+        let candidate: toml::Value = doc
+            .to_string()
+            .parse()
+            .map_err(|e| DbsError::Config(format!("updated config is not valid TOML: {e}")))?;
+        reject_inline_secrets(&candidate, "")?;
         write_config_document(path, &doc)
     }
 }
@@ -460,6 +467,14 @@ mod tests {
         assert!(text.contains("store_media = true"), "{text}");
         assert!(text.contains("max_media_mb = 50"), "{text}");
         assert!(!text.contains("old"), "{text}");
+
+        let mut secret = settings.clone();
+        secret
+            .options
+            .insert("api_key".to_string(), Value::from("s3cret"));
+        let before = std::fs::read_to_string(&config_path).unwrap();
+        assert!(service.update_source_settings("a", &secret).is_err());
+        assert_eq!(std::fs::read_to_string(&config_path).unwrap(), before);
 
         let mut bad = settings.clone();
         bad.options.insert("type".to_string(), Value::from("x"));
