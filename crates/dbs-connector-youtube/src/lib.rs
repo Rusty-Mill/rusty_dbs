@@ -144,7 +144,9 @@ impl YouTubeConnector {
                 target_dir_option: String::new(),
                 target_path: String::new(),
                 per_source: true,
-                login_cookie: String::new(),
+                // Set only when signed in, so a refused or abandoned sign-in
+                // cannot replace a working cookie file.
+                login_cookie: "SAPISID".to_string(),
             },
         }
     }

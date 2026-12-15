@@ -2493,6 +2493,100 @@ mod tests {
         );
     }
 
+    /// Runs `probe` with the capture script's path and `arg`; `None` if this
+    /// machine has no Python.
+    fn run_probe(probe: &str, arg: &Path) -> Option<std::process::Output> {
+        let script = concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/capture_login.py");
+        Command::new("python3")
+            .args(["-I", "-c", probe, script])
+            .arg(arg)
+            .output()
+            .ok()
+    }
+
+    #[test]
+    fn a_hung_close_still_saves_the_last_snapshot() {
+        // A fake Playwright whose window closes and whose close() never returns.
+        let probe = r#"
+import runpy, sys, threading, types
+ns = runpy.run_path(sys.argv[1])
+g = ns['main'].__globals__
+g['CLOSE_TIMEOUT'] = 0.2
+g['devtools_blocked'] = lambda channel: False
+class Page:
+    url = 'about:blank'
+    def goto(s, url, **k): pass
+    def evaluate(s, js): return None
+class Context:
+    def __init__(s): s.pages = [Page()]
+    def cookies(s):
+        s.pages = []
+        return [{'name': 'kept', 'value': 'v', 'expires': -1}]
+    def close(s): threading.Event().wait()
+class Chromium:
+    def launch_persistent_context(s, **k): return Context()
+class Playwright:
+    chromium = Chromium()
+    def start(s): return s
+    def stop(s): pass
+api = types.ModuleType('playwright.sync_api')
+api.sync_playwright = Playwright
+sys.modules['playwright'] = types.ModuleType('playwright')
+sys.modules['playwright.sync_api'] = api
+sys.argv = ['x', 'browser_cookies', 'https://e.test/', sys.argv[2], '30']
+ns['main']()
+"#;
+        let dir = temp_dir("hung-close");
+        let saved = dir.join("state.json");
+        let Some(out) = run_probe(probe, &saved) else {
+            return;
+        };
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let text = std::fs::read_to_string(&saved).unwrap();
+        assert!(text.contains("\"kept\""), "{text}");
+    }
+
+    #[test]
+    fn a_blocked_or_dead_browser_falls_through_without_closing_it() {
+        let probe = r#"
+import runpy, sys, threading
+ns = runpy.run_path(sys.argv[1])
+g = ns['launch'].__globals__
+g['devtools_blocked'] = lambda channel: channel == 'chrome'
+class TargetClosedError(Exception): pass
+class Dead:
+    pages = []
+    def new_page(s): raise TargetClosedError('gone')
+    def close(s): threading.Event().wait()
+class Live:
+    pages = [1]
+tried = []
+class Chromium:
+    def launch_persistent_context(s, **k):
+        tried.append((k.get('channel'), k.get('timeout')))
+        return Dead() if k.get('channel') == 'msedge' else Live()
+class P: chromium = Chromium()
+g['ensure_page'].__defaults__ = (0,)
+ns['launch'](P(), ns['Path'](sys.argv[2]), ['chrome', 'msedge', None])
+print(tried)
+"#;
+        let Some(out) = run_probe(probe, &temp_dir("dead-browser")) else {
+            return;
+        };
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(text.contains("Not using chrome"), "{text}");
+        assert!(text.contains("[('msedge', 30000), (None, None)]"), "{text}");
+    }
+
     #[test]
     fn persisting_returns_what_the_reopened_profile_kept() {
         // A fake Playwright whose reopened profile keeps only a non-login cookie.
