@@ -131,6 +131,24 @@ def open_login_page(page, login_url: str, headless: bool = False) -> None:
         )
 
 
+def browser_user_agent(version: str) -> str:
+    """The user agent a normal desktop Chrome of `version` sends.
+
+    Headless Chromium announces itself as "HeadlessChrome" in the user agent,
+    which sites use to challenge or refuse a sign-in. This is the same
+    browser with the marker removed; the platform stays the real one, so it
+    still agrees with what the page can read elsewhere.
+    """
+    platform = {
+        "win32": "Windows NT 10.0; Win64; x64",
+        "darwin": "Macintosh; Intel Mac OS X 10_15_7",
+    }.get(sys.platform, "X11; Linux x86_64")
+    return (
+        f"Mozilla/5.0 ({platform}) AppleWebKit/537.36 (KHTML, like Gecko) "
+        f"Chrome/{version} Safari/537.36"
+    )
+
+
 def ensure_page(context, wait: float = 5.0) -> None:
     """Makes sure `context` has a page, giving the browser's own first tab a
     moment to appear before opening one (a real Chrome can report no pages
@@ -169,6 +187,8 @@ def launch(pw, profile: Path, channels: list, headless: bool = False):
         )
         if headless:
             kwargs["viewport"] = VIEWPORT
+            kwargs["user_agent"] = browser_user_agent(pw.chromium.version)
+            kwargs["locale"] = "en-US"
         else:
             kwargs["no_viewport"] = True
         if channel:
