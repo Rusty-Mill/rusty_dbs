@@ -110,10 +110,10 @@
 
       <!-- ============ Settings: sub-navigation over the Advanced panels ============ -->
       <div class="seg hidden" id="settings-bar" role="tablist" aria-label="Settings">
-        <button type="button" data-goto="settings">Sources</button>
-        <button type="button" data-goto="connectors">Connectors</button>
-        <button type="button" data-goto="secrets">API keys</button>
-        <button type="button" data-goto="verify">Verify</button>
+        <button type="button" role="tab" data-goto="settings">Sources</button>
+        <button type="button" role="tab" data-goto="connectors">Connectors</button>
+        <button type="button" role="tab" data-goto="secrets">API keys</button>
+        <button type="button" role="tab" data-goto="verify">Verify</button>
       </div>
 
       <!-- ============ Overview ============ -->
@@ -497,10 +497,10 @@
       <section id="tab-verify" class="tab hidden">
         <div class="view-head">
           <h2>Verify</h2>
-          <span class="desc">Database integrity check</span>
+          <span class="desc">Is the backup intact?</span>
           <div class="actions"><button id="run-verify" class="btn primary">Run integrity check</button></div>
         </div>
-        <div id="verify-result"></div>
+        <div id="verify-result"><p class="muted hint-line">Checks that stored items and files are intact and consistent. Read-only, so it is safe to run at any time.</p></div>
       </section>
 
     </div>

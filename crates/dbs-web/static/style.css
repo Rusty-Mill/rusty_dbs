@@ -623,6 +623,8 @@ input, select, textarea {
   font-family: inherit;
 }
 textarea { font-family: var(--mono); }
+input:focus, select:focus, textarea:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
 details summary { cursor: pointer; font-size: 0.85rem; color: var(--text-2); }
 details textarea { width: 100%; margin-top: 0.5rem; }
 .schema { display: flex; flex-direction: column; gap: 0.6rem; }
@@ -631,8 +633,7 @@ details textarea { width: 100%; margin-top: 0.5rem; }
 .connector {
   background: var(--panel);
   border: 1px solid var(--border);
-  border-radius: 12px;
-  box-shadow: var(--shadow);
+  border-radius: 14px;
   padding: 0.9rem 1rem;
   margin-bottom: 0.8rem;
 }
@@ -949,7 +950,11 @@ label a.tag:hover { text-decoration: underline; }
 }
 
 #capture-frame { display: block; width: 100%; max-width: 1024px; aspect-ratio: 1024 / 720; background: #111; border: 1px solid var(--border, #444); border-radius: 6px; cursor: pointer; outline-offset: 2px; user-select: none; }
-#settings-bar { margin-bottom: 14px; }
+/* Settings sections read as underlined tabs, not a segmented control. */
+#settings-bar { margin-bottom: 18px; display: flex; gap: 22px; border: 0; border-bottom: 1px solid var(--border); border-radius: 0; overflow-x: auto; }
+#settings-bar button { background: none; padding: 8px 0; margin-bottom: -1px; border-bottom: 2px solid transparent; white-space: nowrap; }
+#settings-bar button + button { border-left: 0; }
+#settings-bar button.on { background: none; color: var(--text); border-bottom-color: var(--accent); }
 
 /* ---------- Overview: headline + source covers ---------- */
 .dash-head { margin: 4px 0 22px; }
