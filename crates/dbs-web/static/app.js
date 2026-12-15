@@ -208,7 +208,9 @@ function updateHealthChip(rows) {
   const t = $("#health-text");
   if (failed) { d.className = "dot err"; t.textContent = `${failed} source${failed > 1 ? "s" : ""} failing`; }
   else if (partial) { d.className = "dot warn"; t.textContent = `${partial} source${partial > 1 ? "s" : ""} partial`; }
+  else if (rows.every((r) => !r.last_run_status)) { d.className = "dot neutral"; t.textContent = "no backups yet"; }
   else { d.className = "dot ok"; t.textContent = "all sources healthy"; }
+  chip.title = t.textContent;
   chip.classList.remove("hidden");
 }
 
@@ -1611,7 +1613,7 @@ async function loadSecrets() {
     $("#secrets-envpath").textContent = data.env_file;
 
     if (data.unresolved_source_types && data.unresolved_source_types.length) {
-      box.append(el("div", { className: "tag st-partial", textContent:
+      box.append(el("div", { className: "tag st-partial hint-line", textContent:
         `Can't tell which keys ${data.unresolved_source_types.join(", ")} need — no matching connector is discovered ` +
         "(check PATH / dbs.toml's connectors_dir, and see the Connectors tab)." }));
     }

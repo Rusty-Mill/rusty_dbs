@@ -223,7 +223,7 @@ nav#tabs { display: flex; flex-direction: column; gap: 4px; }
   background: var(--ground);
   z-index: 10;
 }
-.topbar .crumb { font-size: 15px; font-weight: 650; letter-spacing: -0.01em; }
+.topbar .crumb { font-size: 15px; font-weight: 650; letter-spacing: -0.01em; white-space: nowrap; }
 .health-chip {
   display: inline-flex;
   align-items: center;
@@ -235,6 +235,8 @@ nav#tabs { display: flex; flex-direction: column; gap: 4px; }
   border-radius: 999px;
   padding: 4px 12px 4px 9px;
   font-family: var(--mono);
+  white-space: nowrap;
+  min-width: 0;
 }
 .dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
 .dot.ok { background: var(--ok); }
@@ -870,7 +872,15 @@ label a.tag:hover { text-decoration: underline; }
   .sidebar-scrim.open { display: block; }
   .rail { left: 16px; right: 16px; }
   .content { padding: 16px 16px 120px; }
-  .topbar { padding: 12px 16px; }
+  .topbar { padding: 12px 16px; gap: 8px; }
+  .topbar .btn { flex-shrink: 0; }
+}
+@media (max-width: 480px) {
+  /* Icon-only "Back up all" keeps the topbar on one line; the aria-label names it. */
+  /* Chip collapses to its status dot; the text stays in the title tooltip. */
+  #health-text { display: none; }
+  .health-chip { padding: 6px; }
+  #backup-all .btn-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 }
 /* Empty step containers would still take a flex gap each. */
 #add-form div:empty { display: none; }
