@@ -77,13 +77,19 @@ pub fn playwright_present() -> bool {
     find_python().is_some_and(playwright_importable)
 }
 
+/// The label of the step that installs Playwright's Chromium.
+const CHROMIUM_STEP_LABEL: &str = "playwright install chromium";
+
+/// How long the Chromium probe may run, in seconds.
+const PROBE_TIMEOUT_SECS: u64 = 20;
+
 #[cfg(unix)]
 /// How long the Chromium probe may run before it is killed (a stalled
 /// Python must not hold the shared job slot).
-const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(PROBE_TIMEOUT_SECS);
 
 /// What [`probe_chromium`] found.
-#[cfg(unix)]
+#[cfg_attr(not(unix), allow(dead_code))] // only the Unix probe reports all three
 #[derive(Debug, PartialEq, Eq)]
 enum Probe {
     /// Playwright's Chromium is a regular, runnable file.
@@ -272,10 +278,8 @@ pub fn run_notebooklm_login_job(job: &Arc<Job>) -> Result<(), String> {
 
 /// The `(label, argv)` steps to make `rc` runnable, derived entirely
 /// from its declared handshake metadata. Empty when it declares
-/// nothing to install, or all of it is already present. `Err` if no
-/// Python interpreter is on `PATH` but `rc` declares something that would
-/// need one, or if the Chromium probe hangs (nothing is started then, so
-/// the job ends instead of holding the job slot).
+/// nothing to install. `Err` if no Python interpreter is on `PATH` but
+/// `rc` declares something that would need one.
 pub fn install_commands(rc: &RegisteredConnector) -> Result<Vec<(String, Vec<String>)>, String> {
     let reqs = &rc.handshake.pip_requirements;
     let needs_playwright = rc.handshake.needs_playwright_browser;
@@ -284,40 +288,16 @@ pub fn install_commands(rc: &RegisteredConnector) -> Result<Vec<(String, Vec<Str
     }
     let python = find_python()
         .ok_or_else(|| "no Python interpreter found on PATH to install with".to_string())?;
-    // Only probed when it can matter: no pip step, so nothing could add it.
-    #[cfg(unix)]
-    let chromium_present = if needs_playwright && reqs.is_empty() {
-        match probe_chromium(python, PROBE_TIMEOUT) {
-            Probe::Present => true,
-            Probe::Absent => false,
-            Probe::TimedOut => {
-                return Err(format!(
-                    "Python did not answer within {} s while checking for Chromium; \
-                     it looks stuck, so nothing was installed",
-                    PROBE_TIMEOUT.as_secs()
-                ))
-            }
-        }
-    } else {
-        false
-    };
-    #[cfg(not(unix))]
-    let chromium_present = false;
-    Ok(install_steps(
-        python,
-        reqs,
-        needs_playwright,
-        chromium_present,
-    ))
+    Ok(install_steps(python, reqs, needs_playwright))
 }
 
-/// The install steps for `reqs` and an optional Playwright browser, given
-/// whether Chromium is already present (only meaningful with no `reqs`).
+/// The install steps for `reqs` and an optional Playwright browser. Whether
+/// the browser is really missing is decided when the job reaches its step
+/// ([`run_install_steps`]), after pip has run.
 fn install_steps(
     python: &str,
     reqs: &[String],
     needs_playwright: bool,
-    chromium_present: bool,
 ) -> Vec<(String, Vec<String>)> {
     let mut steps = Vec::new();
     if !reqs.is_empty() {
@@ -331,7 +311,7 @@ fn install_steps(
         steps.push((format!("pip install {}", reqs.join(" ")), argv));
     }
     // After any pip step: it may be what provides Playwright.
-    if needs_playwright && !chromium_present {
+    if needs_playwright {
         steps.push(playwright_install_chromium(python));
     }
     steps
@@ -345,6 +325,16 @@ fn install_steps(
 pub fn run_commands(
     commands: &[(String, Vec<String>)],
     mut emit: impl FnMut(String),
+) -> Result<(), String> {
+    run_steps(commands, &mut emit)?;
+    emit("Done.".to_string());
+    Ok(())
+}
+
+/// [`run_commands`] without the closing "Done." line.
+fn run_steps(
+    commands: &[(String, Vec<String>)],
+    emit: &mut impl FnMut(String),
 ) -> Result<(), String> {
     for (label, argv) in commands {
         emit(format!("$ {label}"));
@@ -381,18 +371,68 @@ pub fn run_commands(
         }
         emit(format!("[ok] {label}"));
     }
-    emit("Done.".to_string());
     Ok(())
 }
 
 /// A [`crate::jobs::JobManager::start`]-compatible dependency-install
-/// job body: runs `commands` via [`run_commands`], emitting each line
+/// job body: runs `commands` via [`run_install_steps`], emitting each line
 /// as `{"line": ...}` on `job`.
 pub fn run_install_job(job: &Arc<Job>, commands: &[(String, Vec<String>)]) -> Result<(), String> {
-    if commands.is_empty() {
-        job.emit(json!({ "line": "Already installed; nothing to do." }));
+    run_install_steps(
+        commands,
+        &mut |line| job.emit(json!({ "line": line })),
+        &chromium_state,
+    )
+}
+
+/// Whether Playwright's Chromium is already installed for `python`. Unix
+/// only (see [`probe_chromium`]); elsewhere it is reported absent, so
+/// Install behaves as it always did.
+fn chromium_state(python: &str) -> Probe {
+    #[cfg(unix)]
+    return probe_chromium(python, PROBE_TIMEOUT);
+    #[cfg(not(unix))]
+    {
+        let _ = python;
+        Probe::Absent
     }
-    run_commands(commands, |line| job.emit(json!({ "line": line })))
+}
+
+/// Runs the install `commands` in order. The `playwright install chromium`
+/// step is skipped when `state` (asked only once pip has run, so it sees
+/// what pip installed) says Chromium is already there: a read-only image
+/// that ships it would otherwise fail creating Playwright's lock directory.
+/// A probe that hangs ends the job without starting anything else.
+fn run_install_steps(
+    commands: &[(String, Vec<String>)],
+    emit: &mut impl FnMut(String),
+    state: &dyn Fn(&str) -> Probe,
+) -> Result<(), String> {
+    if commands.is_empty() {
+        emit("Already installed; nothing to do.".to_string());
+    }
+    for step in commands {
+        let (label, argv) = step;
+        if label == CHROMIUM_STEP_LABEL {
+            match argv.first().map(|python| state(python)) {
+                Some(Probe::Present) => {
+                    emit("Chromium is already installed; skipping.".to_string());
+                    continue;
+                }
+                Some(Probe::TimedOut) => {
+                    return Err(format!(
+                        "Python did not answer within {} s while checking for Chromium; \
+                         it looks stuck, so nothing more was installed",
+                        PROBE_TIMEOUT_SECS
+                    ));
+                }
+                _ => {}
+            }
+        }
+        run_steps(std::slice::from_ref(step), emit)?;
+    }
+    emit("Done.".to_string());
+    Ok(())
 }
 
 /// Appended to a failed install's error when the Python has no `pip`
@@ -737,7 +777,7 @@ fn pip_install_playwright(python: &str) -> (String, Vec<String>) {
 /// `playwright install chromium` through `python`.
 fn playwright_install_chromium(python: &str) -> (String, Vec<String>) {
     (
-        "playwright install chromium".to_string(),
+        CHROMIUM_STEP_LABEL.to_string(),
         [python, "-m", "playwright", "install", "chromium"]
             .map(str::to_string)
             .to_vec(),
@@ -1561,27 +1601,85 @@ mod tests {
     }
 
     #[test]
-    fn install_steps_cover_preinstalled_missing_and_pip_cases() {
+    fn install_steps_put_pip_first_and_chromium_after() {
         let reqs = ["foo".to_string()];
         let labels =
             |s: Vec<(String, Vec<String>)>| s.into_iter().map(|(l, _)| l).collect::<Vec<_>>();
-        assert!(
-            install_steps("py", &[], true, true).is_empty(),
-            "read-only image"
-        );
         assert_eq!(
-            labels(install_steps("py", &[], true, false)),
+            labels(install_steps("py", &[], true)),
             ["playwright install chromium"]
         );
-        // pip requirements always run first, and Chromium follows regardless of the probe.
         assert_eq!(
-            labels(install_steps("py", &reqs, true, false)),
+            labels(install_steps("py", &reqs, true)),
             ["pip install foo", "playwright install chromium"]
         );
         assert_eq!(
-            labels(install_steps("py", &reqs, false, false)),
+            labels(install_steps("py", &reqs, false)),
             ["pip install foo"]
         );
+    }
+
+    /// Steps that record their name when run, with `chromium` standing in for
+    /// the Chromium step; `state` is the fake probe.
+    #[cfg(unix)]
+    fn run_fake_install(
+        with_pip: bool,
+        state: Probe,
+    ) -> (Result<(), String>, Vec<String>, Vec<String>) {
+        let dir = temp_dir(&format!("install-steps-{state:?}-{with_pip}"));
+        let log = dir.join("ran");
+        let step = |label: &str| {
+            let script = write_script(
+                &dir,
+                &format!("{}.sh", label.replace(' ', "_")),
+                &format!("echo '{label}' >> '{}'", log.display()),
+            );
+            (
+                label.to_string(),
+                vec![script.to_string_lossy().to_string()],
+            )
+        };
+        let mut commands = Vec::new();
+        if with_pip {
+            commands.push(step("pip install foo"));
+        }
+        commands.push(step(CHROMIUM_STEP_LABEL));
+        let mut lines = Vec::new();
+        let result = run_install_steps(&commands, &mut |l| lines.push(l), &|_| match state {
+            Probe::Present => Probe::Present,
+            Probe::Absent => Probe::Absent,
+            Probe::TimedOut => Probe::TimedOut,
+        });
+        let ran = std::fs::read_to_string(&log)
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect();
+        std::fs::remove_dir_all(&dir).ok();
+        (result, ran, lines)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn install_skips_a_present_chromium_even_after_a_pip_step() {
+        // The Skool case: pip requirements satisfied, Chromium baked into a read-only image.
+        let (result, ran, lines) = run_fake_install(true, Probe::Present);
+        assert!(result.is_ok());
+        assert_eq!(ran, ["pip install foo"], "pip ran, Chromium step skipped");
+        assert!(lines.iter().any(|l| l.contains("already installed")));
+        let (result, ran, _) = run_fake_install(false, Probe::Present);
+        assert!(result.is_ok() && ran.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn install_runs_a_missing_chromium_and_stops_on_a_stuck_probe() {
+        let (result, ran, _) = run_fake_install(true, Probe::Absent);
+        assert!(result.is_ok());
+        assert_eq!(ran, ["pip install foo", CHROMIUM_STEP_LABEL]);
+        let (result, ran, _) = run_fake_install(true, Probe::TimedOut);
+        assert!(result.unwrap_err().contains("did not answer"));
+        assert_eq!(ran, ["pip install foo"], "no installer after a stuck probe");
     }
 
     #[test]
