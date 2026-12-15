@@ -980,7 +980,9 @@ pub fn session_status(
     };
     match kind {
         SessionKind::Dir if meta.is_dir() => dir_status(path, login_cookie, now),
-        SessionKind::Cookies if meta.is_file() => cookies_status(path, meta.len(), now),
+        SessionKind::Cookies if meta.is_file() => {
+            cookies_status(path, meta.len(), login_cookie, now)
+        }
         _ => SessionStatus::new("invalid", "the saved path is not the expected kind"),
     }
 }
@@ -1007,7 +1009,7 @@ fn dir_status(dir: &Path, login_cookie: &str, now: u64) -> SessionStatus {
     }
 }
 
-fn cookies_status(path: &Path, len: u64, now: u64) -> SessionStatus {
+fn cookies_status(path: &Path, len: u64, login_cookie: &str, now: u64) -> SessionStatus {
     if len > MAX_STATUS_COOKIES_BYTES {
         return SessionStatus::new("invalid", "cookies file is unreasonably large");
     }
@@ -1018,13 +1020,25 @@ fn cookies_status(path: &Path, len: u64, now: u64) -> SessionStatus {
         return SessionStatus::new("invalid", "not a Netscape cookies.txt");
     }
     // Field 5 is the expiry (0 = session cookie, which never ages out here).
-    let expiries: Vec<u64> = text
+    let rows: Vec<Vec<&str>> = text
         .lines()
         .map(|l| l.strip_prefix("#HttpOnly_").unwrap_or(l))
         .filter(|l| !l.starts_with('#'))
-        .filter_map(|l| l.split('\t').nth(4)?.parse().ok())
+        .map(|l| l.split('\t').collect())
         .collect();
+    let expiry = |r: &Vec<&str>| r.get(4)?.parse::<u64>().ok();
+    let expiries: Vec<u64> = rows.iter().filter_map(expiry).collect();
     let live = expiries.iter().filter(|&&e| e == 0 || e > now).count();
+    if !login_cookie.is_empty()
+        && !rows.iter().any(|r| {
+            r.get(5) == Some(&login_cookie) && expiry(r).is_some_and(|e| e == 0 || e > now)
+        })
+    {
+        return SessionStatus::new(
+            "invalid",
+            "not signed in: the file has no live login cookie; sign in again",
+        );
+    }
     match (expiries.len(), live) {
         (0, _) => SessionStatus::new("invalid", "no cookies found"),
         (n, 0) => SessionStatus::new("expired", format!("all {n} cookies have expired")),
@@ -2531,6 +2545,21 @@ mod tests {
         assert_eq!(st(Some(&old)).state, "expired");
         let mixed = write("mixed", "# Netscape HTTP Cookie File\n.a.com\tTRUE\t/\tFALSE\t500\tn\tv\n.a.com\tTRUE\t/\tFALSE\t9999\tm\tv\n");
         assert_eq!(st(Some(&mixed)).detail, "1 of 2 cookies still valid");
+    }
+
+    #[test]
+    fn a_cookies_file_without_its_login_cookie_is_never_ok() {
+        let dir = temp_dir("session-status-cookies-login");
+        let p = dir.join("jar");
+        let body = "# Netscape HTTP Cookie File\n.a.com\tTRUE\t/\tFALSE\t0\tother\tv\n\
+                    .a.com\tTRUE\t/\tFALSE\t500\tsess\tv\n";
+        std::fs::write(&p, body).unwrap();
+        let v = p.to_string_lossy().into_owned();
+        let st = |login: &str| session_status(SessionKind::Cookies, Some(&v), login, 1_000);
+        assert_eq!(st("").state, "ok");
+        assert_eq!(st("other").state, "ok");
+        assert_eq!(st("sess").state, "invalid"); // present but expired
+        assert_eq!(st("absent").state, "invalid");
     }
 
     #[test]
