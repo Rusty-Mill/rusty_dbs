@@ -42,12 +42,6 @@
         Activity
       </button>
 
-      <div class="nav-group-label">Setup</div>
-      <button class="nav-item" data-tab="sources">
-        <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><ellipse cx="8" cy="3.6" rx="5.5" ry="2.1"/><path d="M2.5 3.6v8.8c0 1.16 2.46 2.1 5.5 2.1s5.5-.94 5.5-2.1V3.6"/><path d="M2.5 8c0 1.16 2.46 2.1 5.5 2.1s5.5-.94 5.5-2.1"/></svg>
-        Sources <span class="count" id="nav-source-count"></span>
-      </button>
-
       <div class="nav-group-label">Tools</div>
       <button class="nav-item" data-tab="export">
         <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M8 10V2.5M5 5.5 8 2.5l3 3M2.5 10.5v2a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1v-2"/></svg>
@@ -110,7 +104,7 @@
 
       <!-- ============ Settings: sub-navigation over the Advanced panels ============ -->
       <div class="seg hidden" id="settings-bar" role="tablist" aria-label="Settings">
-        <button type="button" data-goto="settings">Sources</button>
+        <button type="button" data-goto="settings">Sources <span class="count" id="nav-source-count"></span></button>
         <button type="button" data-goto="connectors">Connectors</button>
         <button type="button" data-goto="secrets">API keys</button>
         <button type="button" data-goto="verify">Verify</button>
@@ -286,20 +280,6 @@
         </div>
       </section>
 
-      <!-- ============ Sources ============ -->
-      <section id="tab-sources" class="tab hidden">
-        <div class="view-head">
-          <h2>Sources</h2>
-          <span class="desc">What gets backed up, and how</span>
-          <div class="actions">
-            <button class="btn" id="refresh-sources">Refresh</button>
-            <button class="btn primary" data-goto="add">+ Add source</button>
-          </div>
-        </div>
-        <div class="card" id="sources-list"></div>
-        <p id="sources-hint" class="muted hint-line"></p>
-      </section>
-
       <!-- ============ Add source ============ -->
       <section id="tab-add" class="tab hidden">
         <div class="view-head">
@@ -354,10 +334,16 @@
       <!-- ============ Settings: per-source configuration ============ -->
       <section id="tab-settings" class="tab hidden">
         <div class="view-head">
-          <h2>Settings</h2>
-          <span class="desc">Per-source options, saved to the config file</span>
-          <div class="actions"><button id="refresh-settings" class="btn small">Refresh</button></div>
+          <h2>Sources</h2>
+          <span class="desc">What gets backed up, and how</span>
+          <div class="actions">
+            <button class="btn" id="refresh-sources">Refresh</button>
+            <button class="btn primary" data-goto="add">+ Add source</button>
+          </div>
         </div>
+        <div class="card" id="sources-list"></div>
+        <p id="sources-hint" class="muted hint-line"></p>
+        <h3 class="section-title">Configuration</h3>
         <div id="settings-list"></div>
       </section>
 

@@ -121,8 +121,9 @@ const LOADERS = {};
 const SETTINGS_TABS = ["settings", "connectors", "secrets", "verify"];
 function switchTab(tab) {
   closeMobileSidebar();
+  if (tab === "sources") tab = "settings"; // the Sources page lives in Settings
   // "Add source" lives under Sources in the nav; Advanced panels under Settings.
-  const navTab = tab === "add" ? "sources" : SETTINGS_TABS.includes(tab) ? "settings" : tab;
+  const navTab = tab === "add" || SETTINGS_TABS.includes(tab) ? "settings" : tab;
   $("#settings-bar").classList.toggle("hidden", !SETTINGS_TABS.includes(tab));
   $$("#settings-bar button").forEach((b) => b.classList.toggle("on", b.dataset.goto === tab));
   // Source sub-links all share data-tab="source" — match on the source name too.
@@ -500,7 +501,7 @@ async function setSourceEnabled(name, enabled) {
   try {
     await api(`/api/sources/${encodeURIComponent(name)}`, { method: "PATCH", body: JSON.stringify({ enabled }) });
     toast(`${enabled ? "Enabled" : "Disabled"} ${name}.`, "ok");
-    loadSources();
+    loadSourcesPage();
   } catch (e) { toast(e.message, "err"); }
 }
 
@@ -508,11 +509,9 @@ async function removeSource(name) {
   try {
     await api(`/api/sources/${encodeURIComponent(name)}`, { method: "DELETE" });
     toast(`Removed ${name}.`, "ok");
-    loadSources();
+    loadSourcesPage();
   } catch (e) { toast(e.message, "err"); }
 }
-LOADERS.sources = loadSources;
-$("#refresh-sources").addEventListener("click", loadSources);
 $("#backup-all").addEventListener("click", () => startBackup({ all: true }));
 
 // --- history (activity) ------------------------------------------------------
@@ -1776,8 +1775,9 @@ async function loadSettings() {
     sources.forEach((src) => list.append(settingsCard(src)));
   } catch (e) { toast(e.message, "err"); }
 }
-LOADERS.settings = loadSettings;
-$("#refresh-settings").addEventListener("click", loadSettings);
+const loadSourcesPage = () => Promise.all([loadSources(), loadSettings()]);
+LOADERS.settings = loadSourcesPage;
+$("#refresh-sources").addEventListener("click", loadSourcesPage);
 
 function showAddStep(step) {
   $("#add-pick").classList.toggle("hidden", step !== "pick");

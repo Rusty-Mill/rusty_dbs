@@ -10,6 +10,9 @@ yet, so everything so far is under Unreleased.
 
 ## [Unreleased]
 
+### Changed
+- **Sources page moved into Settings**: the Setup > Sources page (status rows, Run/Login/Import/Disable/Remove, Add source, hints) now lives at Settings > Sources above the per-source configuration; the separate Setup > Sources sidebar entry is gone and old `sources` links land there.
+
 ### Added
 - **Settings page**: the sidebar's Advanced items (Connectors, API keys, Verify) now sit behind one Settings entry with a sub-nav, plus a new per-source panel that edits connector options, media flags and VPN in place (`PUT /api/sources/:name/settings`; `GET /api/sources` now returns each source's options). Reuses the Add source schema form.
 
