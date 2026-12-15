@@ -92,20 +92,51 @@ enum Probe {
     TimedOut,
 }
 
+/// How long the process-tree cleanup helper may run.
+const CLEANUP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Runs `helper` to completion for at most `limit`, killing it past that.
+fn run_bounded(helper: &mut Command, limit: std::time::Duration) {
+    let Ok(mut child) = helper
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+    else {
+        return;
+    };
+    let deadline = std::time::Instant::now() + limit;
+    while matches!(child.try_wait(), Ok(None)) {
+        if std::time::Instant::now() >= deadline {
+            child.kill().ok();
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    child.wait().ok();
+}
+
 /// Kills `child` and everything it started (its process group on Unix, its
-/// process tree on Windows), then reaps it.
-fn kill_tree(child: &mut std::process::Child) {
-    #[cfg(unix)]
-    Command::new("kill")
-        .args(["-KILL", "--", &format!("-{}", child.id())])
-        .status()
-        .ok();
-    #[cfg(windows)]
-    no_console_window(&mut Command::new("taskkill"))
-        .args(["/T", "/F", "/PID", &child.id().to_string()])
-        .status()
-        .ok();
+/// process tree on Windows), then reaps it. The child itself is killed first
+/// and the helper that reaches its descendants is time-limited, so a stalled
+/// helper can never keep the caller from returning.
+fn kill_tree(child: &mut std::process::Child, cleanup_limit: std::time::Duration) {
     child.kill().ok();
+    #[cfg(unix)]
+    run_bounded(
+        Command::new("kill").args(["-KILL", "--", &format!("-{}", child.id())]),
+        cleanup_limit,
+    );
+    #[cfg(windows)]
+    run_bounded(
+        no_console_window(&mut Command::new("taskkill")).args([
+            "/T",
+            "/F",
+            "/PID",
+            &child.id().to_string(),
+        ]),
+        cleanup_limit,
+    );
     child.wait().ok();
 }
 
@@ -139,7 +170,7 @@ fn probe_chromium(python: &str, limit: std::time::Duration) -> Probe {
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
             _ => {
-                kill_tree(&mut child);
+                kill_tree(&mut child, CLEANUP_TIMEOUT);
                 return Probe::TimedOut;
             }
         }
@@ -1476,6 +1507,17 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(1500));
         assert!(!marker.exists(), "the probe's descendants were killed too");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_stalled_cleanup_helper_cannot_block_the_caller() {
+        let started = std::time::Instant::now();
+        run_bounded(
+            Command::new("sleep").arg("30"),
+            std::time::Duration::from_millis(200),
+        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
     }
 
     #[cfg(unix)]
