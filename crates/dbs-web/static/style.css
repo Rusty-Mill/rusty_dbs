@@ -238,6 +238,7 @@ nav#tabs { display: flex; flex-direction: column; gap: 4px; }
   white-space: nowrap;
   min-width: 0;
 }
+.chip-short { display: none; }
 .dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
 .dot.ok { background: var(--ok); }
 .dot.warn { background: var(--warn); }
@@ -877,9 +878,9 @@ label a.tag:hover { text-decoration: underline; }
 }
 @media (max-width: 480px) {
   /* Icon-only "Back up all" keeps the topbar on one line; the aria-label names it. */
-  /* Chip collapses to its status dot; the text stays in the title tooltip. */
-  #health-text { display: none; }
-  .health-chip { padding: 6px; }
+  /* Chip keeps a one-word visible status (the full text stays in the tooltip and the screen-reader text). */
+  #health-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .chip-short { display: inline; }
   #backup-all .btn-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 }
 /* Empty step containers would still take a flex gap each. */

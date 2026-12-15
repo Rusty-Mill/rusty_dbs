@@ -206,10 +206,13 @@ function updateHealthChip(rows) {
   const partial = rows.filter((r) => r.last_run_status === "partial").length;
   const d = $("#health-dot");
   const t = $("#health-text");
-  if (failed) { d.className = "dot err"; t.textContent = `${failed} source${failed > 1 ? "s" : ""} failing`; }
-  else if (partial) { d.className = "dot warn"; t.textContent = `${partial} source${partial > 1 ? "s" : ""} partial`; }
-  else if (rows.every((r) => !r.last_run_status)) { d.className = "dot neutral"; t.textContent = "no backups yet"; }
-  else { d.className = "dot ok"; t.textContent = "all sources healthy"; }
+  let short;
+  if (failed) { d.className = "dot err"; t.textContent = `${failed} source${failed > 1 ? "s" : ""} failing`; short = "failing"; }
+  else if (partial) { d.className = "dot warn"; t.textContent = `${partial} source${partial > 1 ? "s" : ""} partial`; short = "partial"; }
+  else if (rows.every((r) => !r.last_run_status)) { d.className = "dot neutral"; t.textContent = "no backups yet"; short = "none yet"; }
+  else { d.className = "dot ok"; t.textContent = "all sources healthy"; short = "healthy"; }
+  $("#health-short").textContent = short;
+  chip.setAttribute("role", "status");
   chip.title = t.textContent;
   chip.classList.remove("hidden");
 }
