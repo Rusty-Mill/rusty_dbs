@@ -501,7 +501,7 @@ async function setSourceEnabled(name, enabled) {
   try {
     await api(`/api/sources/${encodeURIComponent(name)}`, { method: "PATCH", body: JSON.stringify({ enabled }) });
     toast(`${enabled ? "Enabled" : "Disabled"} ${name}.`, "ok");
-    loadSourcesPage();
+    loadSources();
   } catch (e) { toast(e.message, "err"); }
 }
 
@@ -509,7 +509,9 @@ async function removeSource(name) {
   try {
     await api(`/api/sources/${encodeURIComponent(name)}`, { method: "DELETE" });
     toast(`Removed ${name}.`, "ok");
-    loadSourcesPage();
+    // Drop only that source's config card; other cards keep unsaved edits.
+    $$("#settings-list [data-source]").filter((c) => c.dataset.source === name).forEach((c) => c.remove());
+    loadSources();
   } catch (e) { toast(e.message, "err"); }
 }
 $("#backup-all").addEventListener("click", () => startBackup({ all: true }));
@@ -1714,11 +1716,11 @@ function extraOptions(options, schema) {
 
 function settingsCard(src) {
   if (src.options == null) {
-    return el("div", { className: "card pad" },
+    return el("div", { className: "card pad", dataset: { source: src.name } },
       el("h3", { className: "card-title", textContent: `${src.name} · ${src.type}` }),
       el("p", { className: "muted", textContent: "Options can't be read safely from the config file right now, so editing is disabled." }));
   }
-  const form = el("form", { className: "card pad form" });
+  const form = el("form", { className: "card pad form", dataset: { source: src.name } });
   const req = el("div", { className: "form" });
   const opt = el("div", { className: "form" });
   const media = el("input", { type: "checkbox", checked: !!src.store_media });
