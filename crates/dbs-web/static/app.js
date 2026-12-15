@@ -297,7 +297,7 @@ function sourceRow(s, { compact = false } = {}) {
 
   const ac = CONNECTOR_BY_TYPE[s.type] && CONNECTOR_BY_TYPE[s.type].auth_capture;
   if (!compact && ac && META.setup_enabled) {
-    const login = el("button", { className: "btn small", textContent: ac.label });
+    const login = el("button", { className: "btn small" + (s.last_run_status === "failed" ? " primary" : ""), textContent: ac.label });
     login.title = "Open a browser to capture this source's login session";
     // per_source captures write into the source's own tool dir -> per-source endpoint.
     login.addEventListener("click", () => ac.per_source
@@ -420,14 +420,21 @@ function sourceCover(s) {
   art.setAttribute("aria-label", `${s.name}: ${num(s.live_items ?? 0)} items. Open`);
   art.addEventListener("click", () => openSourcePage(s.name));
   const when = !s.enabled ? "disabled"
-    : failed ? `failed · ${fmtWhen(s.last_run_at)}`
+    : failed ? "failed"
     : s.last_run_at ? fmtWhen(s.last_run_at) : "not backed up yet";
   const run = el("button", { className: "btn small run-btn", textContent: "Run", disabled: !s.enabled });
   if (!s.enabled) run.dataset.srcDisabled = "1";
   if (s.requires_vpn) run.dataset.vpn = "1";
   run.addEventListener("click", () => startBackup({ source: s.name }));
-  const card = el("div", { className: "cover" + (s.enabled ? "" : " disabled") + (failed ? " failed" : "") }, art,
-    el("div", { className: "cover-foot" }, el("span", { className: "when" + (failed ? " err" : ""), textContent: when }), run));
+  const foot = el("div", { className: "cover-foot" }, el("span", { className: "when" + (failed ? " err" : ""), textContent: when, title: s.last_run_at ? fmtWhen(s.last_run_at) : "" }));
+  if (failed) {
+    const fix = el("button", { className: "btn small primary", type: "button", textContent: "Fix" });
+    fix.title = "Open Sources to sign in again or import a session";
+    fix.addEventListener("click", () => switchTab("sources"));
+    foot.append(fix);
+  }
+  foot.append(run);
+  const card = el("div", { className: "cover" + (s.enabled ? "" : " disabled") + (failed ? " failed" : "") }, art, foot);
   card.style.setProperty("--cv", coverColor(s.type));
   return card;
 }
@@ -445,6 +452,26 @@ function dashHeadline(rows, addedToday, live) {
   }
   if (rows.every((r) => !r.last_run_status)) return { title: "Nothing backed up yet.", lede: "Run a source to make the first backup." };
   return { title: "Everything is backed up.", lede: stats };
+}
+
+// Newest items across all sources, so Overview shows what the last run actually saved.
+async function loadNewlySaved() {
+  const card = $("#dash-new-card");
+  const box = $("#dash-new");
+  let data;
+  try { data = await api("/api/items?limit=6&offset=0"); }
+  catch (_) { card.classList.add("hidden"); return; }
+  box.innerHTML = "";
+  card.classList.toggle("hidden", !data.items.length);
+  data.items.forEach((it) => {
+    const row = el("button", { className: "new-row", type: "button" },
+      el("span", { className: "new-dot" }),
+      el("span", { className: "new-title", textContent: it.title || "(untitled)" }),
+      el("span", { className: "new-meta", textContent: `${it.source} · ${fmtWhen(it.created_at)}` }));
+    row.firstChild.style.background = coverColor(it.source);
+    row.addEventListener("click", () => openItemDrawer(it.id));
+    box.append(row);
+  });
 }
 
 async function loadDashboard() {
@@ -501,6 +528,8 @@ async function loadDashboard() {
   $("#dash-lede").textContent = head.lede;
   refreshVpn(rows);
   applyVpnUI();
+
+  loadNewlySaved();
 
   const feed = $("#dash-feed");
   feed.innerHTML = "";
@@ -587,16 +616,16 @@ async function loadHistory() {
       return;
     }
     runs.forEach((r) => {
+      const note = [r.error, ...(r.warnings || [])].filter(Boolean).join(" — ");
       tbody.append(el("tr", {},
         el("td", { className: "mono", textContent: fmtWhen(r.started_at) }),
-        el("td", { className: "mono", textContent: r.source_name || "?" }),
+        el("td", { className: "strong", textContent: r.source_name || "?" }),
         el("td", {}, badge(r.status)),
-        el("td", { className: "mono", textContent: r.mode }),
+        el("td", { textContent: r.mode }),
         el("td", { className: "mono num", textContent: num(r.items_created ?? 0) }),
         el("td", { className: "mono num", textContent: num(r.items_updated ?? 0) }),
         el("td", { className: "mono num", textContent: num(r.items_deleted ?? 0) }),
-        el("td", { className: "muted",
-                   textContent: [r.error, ...(r.warnings || [])].filter(Boolean).join(" — ") || "—" }),
+        el("td", { className: r.status === "failed" ? "note-err" : "muted", textContent: note || "—" }),
       ));
     });
   } catch (e) { toast(e.message, "err"); }

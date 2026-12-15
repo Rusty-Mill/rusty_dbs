@@ -982,3 +982,13 @@ form.card.pad.form-grid { max-width: 720px; display: grid; grid-template-columns
 .form-grid .full { grid-column: 1 / -1; }
 @media (max-width: 640px) { form.form-grid { grid-template-columns: 1fr; } }
 .item-source { font-weight: 600; color: var(--text-2); }
+
+/* Overview: newly saved items; Activity polish */
+.new-row { display: flex; align-items: center; gap: 12px; width: 100%; padding: 10px 16px; border: 0; border-top: 1px solid var(--border); background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.new-row:first-child { border-top: 0; }
+.new-row:hover { background: var(--panel-2); }
+.new-dot { width: 10px; height: 10px; border-radius: 3px; flex: none; }
+.new-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.new-meta { color: var(--text-2); font-size: 12px; white-space: nowrap; }
+td.strong { font-weight: 600; }
+td.note-err { color: var(--err); white-space: normal; }
