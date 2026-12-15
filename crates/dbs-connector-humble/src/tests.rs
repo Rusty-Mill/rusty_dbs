@@ -232,6 +232,7 @@ fn declares_cookie_capture_for_its_own_secret() {
     let cap = c.auth_capture().unwrap();
     assert_eq!(cap.kind, "browser_cookies");
     assert_eq!(cap.secret_key, SECRET_KEY);
+    assert_eq!(cap.login_cookie, SESSION_COOKIE);
     assert_eq!(c.secret_keys(), [SECRET_KEY.to_string()]);
 }
 

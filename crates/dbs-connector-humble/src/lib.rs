@@ -123,7 +123,10 @@ impl HumbleConnector {
                 label: "Humble Bundle login".to_string(),
                 per_source: true,
                 // Humble sets `_simpleauth_sess` for guests too, so it cannot
-                // prove a login; a guest session fails the order list instead.
+                // prove a login on its own (a guest session fails the order
+                // list instead), but a capture without it can never work:
+                // refuse to save it instead of replacing a working session.
+                login_cookie: SESSION_COOKIE.to_string(),
                 ..Default::default()
             },
         }
@@ -272,7 +275,8 @@ fn session_cookie(ctx: &RunContext) -> Result<String, ConnectorError> {
     let header = dbs_connector_support::cookie_header(&text, COOKIE_HOST, COOKIE_PATH, now_unix());
     if !header.contains(&format!("{SESSION_COOKIE}=")) {
         return Err(ConnectorError::Auth(format!(
-            "no live {SESSION_COOKIE} cookie in {path} — sign in to Humble Bundle again"
+            "no live {SESSION_COOKIE} cookie in {path} ({}) — sign in to Humble Bundle again",
+            dbs_connector_support::cookie_diagnosis(&text, SESSION_COOKIE, now_unix())
         )));
     }
     Ok(header)

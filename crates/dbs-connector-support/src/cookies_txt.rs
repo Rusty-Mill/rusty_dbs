@@ -44,6 +44,37 @@ pub fn cookie_header(text: &str, host: &str, path: &str, now_unix: i64) -> Strin
         .join("; ")
 }
 
+/// Why `name` is missing from a cookie header built from `text`, for an error
+/// message: names counts and scope only, never a value.
+pub fn cookie_diagnosis(text: &str, name: &str, now_unix: i64) -> String {
+    let mut total = 0;
+    let mut found = Vec::new();
+    for line in text.lines() {
+        let line = line.strip_prefix("#HttpOnly_").unwrap_or(line);
+        if line.starts_with('#') {
+            continue;
+        }
+        let f: Vec<&str> = line.split('\t').collect();
+        let [domain, _, path, _, expiry, n, _] = f[..] else {
+            continue;
+        };
+        total += 1;
+        if n != name {
+            continue;
+        }
+        let state = match expiry.parse::<i64>() {
+            Ok(e) if e == 0 || e > now_unix => "live",
+            Ok(_) => "expired",
+            Err(_) => "bad expiry",
+        };
+        found.push(format!("{state} on {domain}{path}"));
+    }
+    match found.as_slice() {
+        [] => format!("not among the file's {total} cookies — the sign-in was not completed"),
+        _ => format!("only {} (not usable for this request)", found.join(", ")),
+    }
+}
+
 /// A cookie for `domain` is sent to `host` when `host` is that domain or,
 /// if the row allows subdomains, a subdomain of it.
 fn domain_matches(domain: &str, subdomains: bool, host: &str) -> bool {
@@ -108,6 +139,19 @@ mod tests {
     fn duplicate_name_keeps_last_value_first_position() {
         let jar = ".a.com\tTRUE\t/\tF\t0\tn\t1\n.a.com\tTRUE\t/\tF\t0\tm\t2\n.a.com\tTRUE\t/\tF\t0\tn\t3\n";
         assert_eq!(cookie_header(jar, "a.com", "/", 0), "n=3; m=2");
+    }
+
+    #[test]
+    fn diagnosis_says_missing_expired_or_out_of_scope() {
+        let jar = ".a.com\tTRUE\t/\tF\t0\tother\tv\n.b.com\tTRUE\t/x\tF\t5\ts\tv\n";
+        assert_eq!(
+            cookie_diagnosis(jar, "nope", 10),
+            "not among the file's 2 cookies — the sign-in was not completed"
+        );
+        assert_eq!(
+            cookie_diagnosis(jar, "s", 10),
+            "only expired on .b.com/x (not usable for this request)"
+        );
     }
 
     #[test]

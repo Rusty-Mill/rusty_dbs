@@ -45,7 +45,7 @@ pub mod tiptap;
 pub mod watchdog;
 
 pub use book_enrich::{EnrichConfig, Enricher};
-pub use cookies_txt::cookie_header;
+pub use cookies_txt::{cookie_diagnosis, cookie_header};
 pub use python_launch::{
     find_python, run_python_script, run_python_script_echoing, run_python_script_using,
     PythonLaunchError,
