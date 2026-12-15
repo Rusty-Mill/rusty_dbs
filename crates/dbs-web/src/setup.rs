@@ -77,11 +77,13 @@ pub fn playwright_present() -> bool {
     find_python().is_some_and(playwright_importable)
 }
 
+#[cfg(unix)]
 /// How long the Chromium probe may run before it is killed (a stalled
 /// Python must not hold the shared job slot).
 const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// What [`probe_chromium`] found.
+#[cfg(unix)]
 #[derive(Debug, PartialEq, Eq)]
 enum Probe {
     /// Playwright's Chromium is a regular, runnable file.
@@ -92,9 +94,13 @@ enum Probe {
     TimedOut,
 }
 
+// The probe is Unix-only: its process-group cleanup is verified there (tests
+// below) and the hosted image is Linux. Elsewhere Install behaves as before.
 /// How long the process-tree cleanup helper may run.
+#[cfg(unix)]
 const CLEANUP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 
+#[cfg(unix)]
 /// Runs `helper` to completion for at most `limit`, killing it past that.
 fn run_bounded(helper: &mut Command, limit: std::time::Duration) {
     let Ok(mut child) = helper
@@ -116,30 +122,20 @@ fn run_bounded(helper: &mut Command, limit: std::time::Duration) {
     child.wait().ok();
 }
 
-/// Kills `child` and everything it started (its process group on Unix, its
-/// process tree on Windows), then reaps it. The child itself is killed first
+#[cfg(unix)]
+/// Kills `child` and everything it started (its process group), then reaps it. The child itself is killed first
 /// and the helper that reaches its descendants is time-limited, so a stalled
 /// helper can never keep the caller from returning.
 fn kill_tree(child: &mut std::process::Child, cleanup_limit: std::time::Duration) {
     child.kill().ok();
-    #[cfg(unix)]
     run_bounded(
         Command::new("kill").args(["-KILL", "--", &format!("-{}", child.id())]),
-        cleanup_limit,
-    );
-    #[cfg(windows)]
-    run_bounded(
-        no_console_window(&mut Command::new("taskkill")).args([
-            "/T",
-            "/F",
-            "/PID",
-            &child.id().to_string(),
-        ]),
         cleanup_limit,
     );
     child.wait().ok();
 }
 
+#[cfg(unix)]
 /// Whether Playwright's Chromium is already installed for `python`: its
 /// executable is a regular, runnable file. A read-only image that ships it
 /// has nothing to install, and `playwright install` would only fail
@@ -150,7 +146,6 @@ fn probe_chromium(python: &str, limit: std::time::Duration) -> Probe {
         with sync_playwright() as p:\n e = p.chromium.executable_path\n \
         sys.exit(0 if os.path.isfile(e) and os.access(e, os.X_OK) else 1)";
     let mut command = Command::new(python);
-    #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
     let Ok(mut child) = no_console_window(&mut command)
         .args(["-c", PROBE])
@@ -290,6 +285,7 @@ pub fn install_commands(rc: &RegisteredConnector) -> Result<Vec<(String, Vec<Str
     let python = find_python()
         .ok_or_else(|| "no Python interpreter found on PATH to install with".to_string())?;
     // Only probed when it can matter: no pip step, so nothing could add it.
+    #[cfg(unix)]
     let chromium_present = if needs_playwright && reqs.is_empty() {
         match probe_chromium(python, PROBE_TIMEOUT) {
             Probe::Present => true,
@@ -305,6 +301,8 @@ pub fn install_commands(rc: &RegisteredConnector) -> Result<Vec<(String, Vec<Str
     } else {
         false
     };
+    #[cfg(not(unix))]
+    let chromium_present = false;
     Ok(install_steps(
         python,
         reqs,
