@@ -141,6 +141,7 @@ impl<'a, C: CopyStore + ?Sized> Fetcher<'a, C> {
         link: &Url,
         mut accept: impl FnMut(FetchPath, Option<&Url>, Content) -> Result<T, String>,
     ) -> Result<Fetched<T>, FetchFailure> {
+        let target = unwrap_google_redirect(link);
         let mut attempts = Vec::new();
         let mut resolved = None;
         for path in [
@@ -152,7 +153,7 @@ impl<'a, C: CopyStore + ?Sized> Fetcher<'a, C> {
             if path == FetchPath::XOembed && x_status(link, resolved.as_ref()).is_none() {
                 continue;
             }
-            let taken = self.try_path(path, key, link, resolved.as_ref());
+            let taken = self.try_path(path, key, link, &target, resolved.as_ref());
             let taken = taken.and_then(|(url, content)| {
                 if path == FetchPath::Live {
                     resolved = Some(url);
@@ -179,15 +180,16 @@ impl<'a, C: CopyStore + ?Sized> Fetcher<'a, C> {
         path: FetchPath,
         key: &ItemKey,
         link: &Url,
+        target: &Url,
         resolved: Option<&Url>,
     ) -> Result<(Url, Content), String> {
         match path {
-            FetchPath::Live => self.get_page(link),
+            FetchPath::Live => self.get_page(target),
             FetchPath::RaindropCache => {
                 let id = key.raindrop_id().ok_or("not a Raindrop item")?;
                 self.stored_copy(id, link)
             }
-            FetchPath::Wayback => self.wayback(link, resolved),
+            FetchPath::Wayback => self.wayback(target, resolved),
             FetchPath::XOembed => {
                 let status = x_status(link, resolved).ok_or("not an X post")?;
                 self.x_oembed(&status)
@@ -274,6 +276,26 @@ impl<'a, C: CopyStore + ?Sized> Fetcher<'a, C> {
     }
 }
 
+/// The real target of a `google.com/url?...&url=<real>` wrapper link
+/// (also its `q=` form), else the link unchanged. Only an http(s) target
+/// is taken.
+pub(crate) fn unwrap_google_redirect(link: &Url) -> Url {
+    let wrapper =
+        matches!(link.host_str(), Some("google.com" | "www.google.com")) && link.path() == "/url";
+    if !wrapper {
+        return link.clone();
+    }
+    let target = |key: &str| {
+        link.query_pairs()
+            .find(|(k, _)| k == key)
+            .and_then(|(_, v)| Url::parse(&v).ok())
+            .filter(|u| matches!(u.scheme(), "http" | "https"))
+    };
+    target("url")
+        .or_else(|| target("q"))
+        .unwrap_or_else(|| link.clone())
+}
+
 /// Same host and path, whatever the query: how Raindrop's redirect for
 /// a bookmark without a copy compares to the saved link.
 fn same_page(a: &Url, b: &Url) -> bool {
@@ -313,11 +335,12 @@ fn looks_like_html(text: &str) -> bool {
 }
 
 /// The x.com post to ask oEmbed for: where the live link landed
-/// (share.google resolves to the post), else the saved link.
+/// (share.google resolves to the post), else the saved link (a Google
+/// wrapper unwrapped).
 pub(crate) fn x_status(link: &Url, resolved: Option<&Url>) -> Option<Url> {
     resolved
         .and_then(x::status_url)
-        .or_else(|| x::status_url(link))
+        .or_else(|| x::status_url(&unwrap_google_redirect(link)))
 }
 
 /// The post in X's oEmbed answer, if it has embed markup.
@@ -387,6 +410,52 @@ pub fn page_http_client(timeout: Duration) -> Result<ManagedHttpClient, String> 
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn unwrapped(link: &str) -> String {
+        unwrap_google_redirect(&Url::parse(link).unwrap()).to_string()
+    }
+
+    #[test]
+    fn unwraps_google_url_wrapper() {
+        assert_eq!(
+            unwrapped(
+                "https://www.google.com/url?sa=t&url=https%3A%2F%2Fexample.com%2Fa%3Fb%3D1&usg=x"
+            ),
+            "https://example.com/a?b=1"
+        );
+        assert_eq!(
+            unwrapped("https://google.com/url?q=https://example.com/p"),
+            "https://example.com/p"
+        );
+    }
+
+    #[test]
+    fn x_status_sees_through_a_google_wrapper() {
+        let link =
+            Url::parse("https://www.google.com/url?url=https%3A%2F%2Fx.com%2Fsome%2Fstatus%2F123")
+                .unwrap();
+        assert_eq!(
+            x_status(&link, None).map(|u| u.to_string()),
+            Some("https://x.com/some/status/123".to_string())
+        );
+    }
+
+    #[test]
+    fn leaves_other_links_alone() {
+        for link in [
+            "https://example.com/url?url=https://other.test/",
+            "https://www.google.com/search?url=https://other.test/",
+            "https://www.google.com/url?sa=t",
+            "https://www.google.com/url?url=javascript:alert(1)",
+            "https://www.google.com/url?url=not-a-url",
+        ] {
+            assert_eq!(
+                unwrapped(link),
+                Url::parse(link).unwrap().to_string(),
+                "{link}"
+            );
+        }
+    }
 
     #[test]
     fn classify_by_type_and_magic() {
