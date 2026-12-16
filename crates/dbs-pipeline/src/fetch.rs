@@ -141,7 +141,7 @@ impl<'a, C: CopyStore + ?Sized> Fetcher<'a, C> {
         link: &Url,
         mut accept: impl FnMut(FetchPath, Option<&Url>, Content) -> Result<T, String>,
     ) -> Result<Fetched<T>, FetchFailure> {
-        let link = &unwrap_google_redirect(link);
+        let target = unwrap_google_redirect(link);
         let mut attempts = Vec::new();
         let mut resolved = None;
         for path in [
@@ -153,7 +153,7 @@ impl<'a, C: CopyStore + ?Sized> Fetcher<'a, C> {
             if path == FetchPath::XOembed && x_status(link, resolved.as_ref()).is_none() {
                 continue;
             }
-            let taken = self.try_path(path, key, link, resolved.as_ref());
+            let taken = self.try_path(path, key, link, &target, resolved.as_ref());
             let taken = taken.and_then(|(url, content)| {
                 if path == FetchPath::Live {
                     resolved = Some(url);
@@ -180,15 +180,16 @@ impl<'a, C: CopyStore + ?Sized> Fetcher<'a, C> {
         path: FetchPath,
         key: &ItemKey,
         link: &Url,
+        target: &Url,
         resolved: Option<&Url>,
     ) -> Result<(Url, Content), String> {
         match path {
-            FetchPath::Live => self.get_page(link),
+            FetchPath::Live => self.get_page(target),
             FetchPath::RaindropCache => {
                 let id = key.raindrop_id().ok_or("not a Raindrop item")?;
                 self.stored_copy(id, link)
             }
-            FetchPath::Wayback => self.wayback(link, resolved),
+            FetchPath::Wayback => self.wayback(target, resolved),
             FetchPath::XOembed => {
                 let status = x_status(link, resolved).ok_or("not an X post")?;
                 self.x_oembed(&status)
@@ -334,11 +335,12 @@ fn looks_like_html(text: &str) -> bool {
 }
 
 /// The x.com post to ask oEmbed for: where the live link landed
-/// (share.google resolves to the post), else the saved link.
+/// (share.google resolves to the post), else the saved link (a Google
+/// wrapper unwrapped).
 pub(crate) fn x_status(link: &Url, resolved: Option<&Url>) -> Option<Url> {
     resolved
         .and_then(x::status_url)
-        .or_else(|| x::status_url(link))
+        .or_else(|| x::status_url(&unwrap_google_redirect(link)))
 }
 
 /// The post in X's oEmbed answer, if it has embed markup.
@@ -424,6 +426,17 @@ mod tests {
         assert_eq!(
             unwrapped("https://google.com/url?q=https://example.com/p"),
             "https://example.com/p"
+        );
+    }
+
+    #[test]
+    fn x_status_sees_through_a_google_wrapper() {
+        let link =
+            Url::parse("https://www.google.com/url?url=https%3A%2F%2Fx.com%2Fsome%2Fstatus%2F123")
+                .unwrap();
+        assert_eq!(
+            x_status(&link, None).map(|u| u.to_string()),
+            Some("https://x.com/some/status/123".to_string())
         );
     }
 
