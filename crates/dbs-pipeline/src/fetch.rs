@@ -141,6 +141,7 @@ impl<'a, C: CopyStore + ?Sized> Fetcher<'a, C> {
         link: &Url,
         mut accept: impl FnMut(FetchPath, Option<&Url>, Content) -> Result<T, String>,
     ) -> Result<Fetched<T>, FetchFailure> {
+        let link = &unwrap_google_redirect(link);
         let mut attempts = Vec::new();
         let mut resolved = None;
         for path in [
@@ -274,6 +275,26 @@ impl<'a, C: CopyStore + ?Sized> Fetcher<'a, C> {
     }
 }
 
+/// The real target of a `google.com/url?...&url=<real>` wrapper link
+/// (also its `q=` form), else the link unchanged. Only an http(s) target
+/// is taken.
+pub(crate) fn unwrap_google_redirect(link: &Url) -> Url {
+    let wrapper =
+        matches!(link.host_str(), Some("google.com" | "www.google.com")) && link.path() == "/url";
+    if !wrapper {
+        return link.clone();
+    }
+    let target = |key: &str| {
+        link.query_pairs()
+            .find(|(k, _)| k == key)
+            .and_then(|(_, v)| Url::parse(&v).ok())
+            .filter(|u| matches!(u.scheme(), "http" | "https"))
+    };
+    target("url")
+        .or_else(|| target("q"))
+        .unwrap_or_else(|| link.clone())
+}
+
 /// Same host and path, whatever the query: how Raindrop's redirect for
 /// a bookmark without a copy compares to the saved link.
 fn same_page(a: &Url, b: &Url) -> bool {
@@ -387,6 +408,41 @@ pub fn page_http_client(timeout: Duration) -> Result<ManagedHttpClient, String> 
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn unwrapped(link: &str) -> String {
+        unwrap_google_redirect(&Url::parse(link).unwrap()).to_string()
+    }
+
+    #[test]
+    fn unwraps_google_url_wrapper() {
+        assert_eq!(
+            unwrapped(
+                "https://www.google.com/url?sa=t&url=https%3A%2F%2Fexample.com%2Fa%3Fb%3D1&usg=x"
+            ),
+            "https://example.com/a?b=1"
+        );
+        assert_eq!(
+            unwrapped("https://google.com/url?q=https://example.com/p"),
+            "https://example.com/p"
+        );
+    }
+
+    #[test]
+    fn leaves_other_links_alone() {
+        for link in [
+            "https://example.com/url?url=https://other.test/",
+            "https://www.google.com/search?url=https://other.test/",
+            "https://www.google.com/url?sa=t",
+            "https://www.google.com/url?url=javascript:alert(1)",
+            "https://www.google.com/url?url=not-a-url",
+        ] {
+            assert_eq!(
+                unwrapped(link),
+                Url::parse(link).unwrap().to_string(),
+                "{link}"
+            );
+        }
+    }
 
     #[test]
     fn classify_by_type_and_magic() {
