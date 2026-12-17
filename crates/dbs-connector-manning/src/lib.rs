@@ -2,23 +2,25 @@
 //! items. Ported from the Manning source of
 //! [baileyrd/Library](https://github.com/baileyrd/Library).
 //!
-//! Manning has no JSON API for entitlements, so this scrapes the account
-//! dashboard HTML (one `tr.license-row` per product in `#productTable`),
-//! authenticated by the browser session. Set `MANNING_COOKIES_FILE` to a
-//! Netscape `cookies.txt` — the in-app "Sign in here" capture
-//! (`browser_cookies`) writes exactly that file.
+//! Manning has no JSON API for entitlements. The account dashboard page
+//! arrives with an empty table and fills it from
+//! `/dashboard/getLicensesAjax`, an HTML fragment of one `tr.license-row` per
+//! product; that fragment is what this scrapes, authenticated by the browser
+//! session. Set `MANNING_COOKIES_FILE` to a Netscape `cookies.txt` — the
+//! in-app "Sign in here" capture (`browser_cookies`) writes exactly that
+//! file.
 //!
-//! Identity is the product slug from the row's `downloadForm-<slug>` form,
-//! falling back to `title:<normalized title>`. MEAP (early access) books are
-//! tagged `meap`. Authors, ISBN and formats are not on the dashboard.
+//! Identity is the product slug of the row's `/books/<slug>` link, falling
+//! back to `title:<normalized title>`. MEAP (early access) books are tagged
+//! `meap`. ISBN and formats are not on the dashboard.
 //!
-//! The selectors were reverse-engineered by Library, not confirmed against
-//! Manning's docs. A page with no `#productTable` at all is treated as a
-//! logged-out dashboard (an Auth error), so a changed layout or expired
-//! session fails loudly instead of looking like an empty library.
+//! A signed-out request is redirected to the login host: any final URL but
+//! the one asked for is an Auth error. A non-empty fragment with no product
+//! row is an error too, so a changed layout fails loudly instead of looking
+//! like an empty library.
 //!
 //! Full enumeration, so a [`ReconcileMarker`] soft-deletes books that left
-//! the account; it is withheld when the table is present but empty.
+//! the account; it is withheld when there are no rows or one is unreadable.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -33,7 +35,7 @@ use scraper::{Html, Selector};
 use serde_json::{json, Value};
 
 const DEFAULT_BASE_URL: &str = "https://www.manning.com";
-const DASHBOARD_PATH: &str = "/dashboard/index?filter=book&max=999&order=lastUpdated&sort=desc";
+const LICENSES_PATH: &str = "/dashboard/getLicensesAjax?order=lastUpdated&sort=desc&filter=book";
 const COOKIE_HOST: &str = "www.manning.com";
 const SECRET_KEY: &str = "MANNING_COOKIES_FILE";
 const UA: &str = "library-inventory/0.1";
@@ -80,17 +82,26 @@ impl ManningConnector {
         self
     }
 
-    fn dashboard(
+    fn licenses(
         &self,
         http: &RefCell<ManagedHttpClient>,
         cookie: &str,
     ) -> Result<String, ConnectorError> {
-        let url = format!("{}{DASHBOARD_PATH}", self.base_url);
-        http.borrow_mut()
+        let url = format!("{}{LICENSES_PATH}", self.base_url);
+        let expected = reqwest::Url::parse(&url)
+            .map_err(|_| ConnectorError::Config("invalid Manning URL".to_string()))?;
+        let response = http
+            .borrow_mut()
             .request(reqwest::Method::GET, &url, |b| {
-                b.header("Cookie", cookie).header("User-Agent", UA)
+                b.header("Cookie", cookie)
+                    .header("User-Agent", UA)
+                    .header("X-Requested-With", "XMLHttpRequest")
             })
-            .map_err(classify)?
+            .map_err(classify)?;
+        if response.url() != &expected {
+            return Err(logged_out());
+        }
+        response
             .text()
             .map_err(|e| ConnectorError::Transient(format!("unreadable response: {e}")))
     }
@@ -100,7 +111,7 @@ impl ManningConnector {
             ConnectorError::Config("Manning connector requires managed HTTP".into())
         })?;
         let cookie = session_cookie(ctx)?;
-        let (mut books, complete) = parse_dashboard(&self.dashboard(http, &cookie)?)?;
+        let (mut books, complete) = parse_licenses(&self.licenses(http, &cookie)?)?;
 
         let mut enricher = Enricher::new(&self.enrich, ctx);
         if let Some(e) = enricher.as_mut() {
@@ -129,7 +140,8 @@ fn session_cookie(ctx: &RunContext) -> Result<String, ConnectorError> {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64);
-    let header = dbs_connector_support::cookie_header(&text, COOKIE_HOST, "/dashboard/index", now);
+    let header =
+        dbs_connector_support::cookie_header(&text, COOKIE_HOST, "/dashboard/getLicensesAjax", now);
     if header.is_empty() {
         return Err(ConnectorError::Auth(format!(
             "no live {COOKIE_HOST} cookies in {path} — sign in to Manning again"
@@ -140,9 +152,7 @@ fn session_cookie(ctx: &RunContext) -> Result<String, ConnectorError> {
 
 fn logged_out() -> ConnectorError {
     ConnectorError::Auth(
-        "Manning returned no product table — the session expired (or the dashboard layout \
-         changed); sign in again"
-            .to_string(),
+        "Manning did not return your product list — the session expired; sign in again".to_string(),
     )
 }
 
@@ -172,19 +182,43 @@ fn normalize_title(t: &str) -> String {
         .to_lowercase()
 }
 
-/// `external_id -> item` for every row of the dashboard's product table, and
-/// whether every row was read (an untitled row cannot be, so deletion
-/// detection must not trust the result). Rows sharing an identity fail.
-fn parse_dashboard(html: &str) -> Result<(BTreeMap<String, BackupItem>, bool), ConnectorError> {
-    let doc = Html::parse_document(html);
-    if doc.select(&selector("#productTable")).next().is_none() {
-        return Err(logged_out());
+/// `"A, B Jr., Ph.D., and C Foreword by D"` → `["A", "B Jr., Ph.D.", "C"]`.
+fn authors(line: &str) -> Vec<String> {
+    let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
+    let line = line.split("Foreword by").next().unwrap_or_default();
+    let line = line.trim_start_matches("With chapters selected by ");
+    let mut names: Vec<String> = Vec::new();
+    for part in line.split(',').flat_map(|p| p.split(" and ")) {
+        let part = part.trim().trim_start_matches("and ").trim();
+        match names.last_mut() {
+            Some(last) if matches!(part, "Jr." | "Sr." | "Ph.D." | "PhD" | "II" | "III") => {
+                last.push_str(", ");
+                last.push_str(part);
+            }
+            _ if !part.is_empty() => names.push(part.to_string()),
+            _ => {}
+        }
     }
-    let (rows, title_sel, form_sel) = (
-        selector("#productTable > tbody > tr.license-row"),
+    names
+}
+
+/// `external_id -> item` for every row of the license fragment, and whether
+/// every row was read (an untitled row cannot be, so deletion detection must
+/// not trust the result). Rows sharing an identity fail.
+fn parse_licenses(fragment: &str) -> Result<(BTreeMap<String, BackupItem>, bool), ConnectorError> {
+    // Bare `<tr>`s are dropped by an HTML parser unless a table holds them.
+    let doc = Html::parse_document(&format!("<table><tbody>{fragment}</tbody></table>"));
+    let (rows, title_sel, link_sel, author_sel) = (
+        selector("tr.license-row"),
         selector(".product-title"),
-        selector("form.download-form"),
+        selector(r#"a[href^="/books/"]"#),
+        selector(".product-authorship"),
     );
+    if !fragment.trim().is_empty() && doc.select(&rows).next().is_none() {
+        return Err(ConnectorError::Transient(
+            "Manning's product list has no readable rows — the site may have changed".to_string(),
+        ));
+    }
     let mut books = BTreeMap::new();
     let mut complete = true;
     for row in doc.select(&rows) {
@@ -197,19 +231,25 @@ fn parse_dashboard(html: &str) -> Result<(BTreeMap<String, BackupItem>, bool), C
             complete = false;
             continue;
         }
-        let meap = matches!(row.value().attr("data-is-meap"), Some("true" | "1"));
+        let meap = row.value().attr("is-meap") == Some("true");
         let slug = row
-            .select(&form_sel)
+            .select(&link_sel)
             .next()
-            .and_then(|f| f.value().attr("name"))
-            .and_then(|n| n.strip_prefix("downloadForm-"))
+            .and_then(|a| a.value().attr("href"))
+            .and_then(|h| h.strip_prefix("/books/"))
+            .and_then(|h| h.split(['?', '#', '/']).next())
             .filter(|s| !s.is_empty());
+        let by = row
+            .select(&author_sel)
+            .next()
+            .map(|el| authors(&el.text().collect::<String>()))
+            .unwrap_or_default();
         let id = slug.map_or_else(
             || format!("title:{}", normalize_title(&title)),
             str::to_string,
         );
         let raw = json!({"title": title, "source": "manning", "source_id": slug, "is_meap": meap,
-            "authors": [], "isbn": null, "cover_url": null});
+            "authors": by, "isbn": null, "cover_url": null});
         let Ok(mut item) = BackupItem::new(id.clone(), "book", raw) else {
             complete = false;
             continue;
