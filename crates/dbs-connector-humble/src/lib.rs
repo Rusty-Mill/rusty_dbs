@@ -16,6 +16,10 @@
 //! Signed download URLs are deliberately not stored: they expire and would
 //! churn every run. The pages give no purchase date.
 //!
+//! A purchase that only hands out keys to redeem elsewhere names no books:
+//! it becomes one `key_bundle` item with the bundle name and tiers. Key
+//! values are never read or stored.
+//!
 //! Full enumeration, so a [`ReconcileMarker`] soft-deletes books that left
 //! the account. It is withheld when any purchase failed to load (a partial
 //! view must not sweep), when the library lists no purchases at all, and at
@@ -64,6 +68,15 @@ struct Entitlements {
     // Required: a changed or truncated payload must fail the purchase, not
     // read as one with no books (which would let the sweep delete them).
     downloads: Vec<Entitlement>,
+    #[serde(default)]
+    keys: Vec<KeyStub>,
+}
+
+/// Only the title: the key itself must not reach storage.
+#[derive(Deserialize)]
+struct KeyStub {
+    #[serde(default)]
+    title: String,
 }
 
 #[derive(Deserialize)]
@@ -114,11 +127,19 @@ impl HumbleConnector {
             base_url: DEFAULT_BASE_URL.to_string(),
             enrich: EnrichConfig::default(),
             secret_keys: vec![SECRET_KEY.to_string()],
-            item_kinds: vec![ItemKind {
-                name: "book".to_string(),
-                display_name: "Book".to_string(),
-                description: "An owned ebook".to_string(),
-            }],
+            item_kinds: vec![
+                ItemKind {
+                    name: "book".to_string(),
+                    display_name: "Book".to_string(),
+                    description: "An owned ebook".to_string(),
+                },
+                ItemKind {
+                    name: "key_bundle".to_string(),
+                    display_name: "Key bundle".to_string(),
+                    description: "A purchase redeemed elsewhere; its books are not listed"
+                        .to_string(),
+                },
+            ],
             auth_capture: dbs_core::AuthCapture {
                 kind: "browser_cookies".to_string(),
                 secret_key: SECRET_KEY.to_string(),
@@ -264,14 +285,36 @@ fn machine_name(key: &str) -> &str {
         .unwrap_or(key)
 }
 
+/// A purchase that gave only keys.
+struct KeyBundle {
+    title: String,
+    tiers: Vec<String>,
+}
+
+fn key_bundle_item(id: &str, b: &KeyBundle) -> Option<BackupItem> {
+    let raw = json!({
+        "title": b.title,
+        "source": "humble_bundle",
+        "source_id": id,
+        "tiers": b.tiers,
+    });
+    let mut item = BackupItem::new(format!("bundle:{id}"), "key_bundle", raw).ok()?;
+    item.title = Some(b.title.clone());
+    item.tags = vec!["humble_bundle".to_string()];
+    Some(item)
+}
+
 /// Folds one purchase's ebooks into `books`; keys, games and other products
-/// are skipped. Fails on file lists it cannot read.
+/// are skipped, and a purchase with keys and no ebook is noted in
+/// `key_bundles`. Fails on file lists it cannot read.
 fn merge_purchase(
     books: &mut BTreeMap<String, Book>,
+    key_bundles: &mut BTreeMap<String, KeyBundle>,
     id: &str,
     purchase: Purchase,
 ) -> Result<(), ConnectorError> {
     let bundle = unescape(&purchase.title).to_string();
+    let mut has_ebook = false;
     for entitlement in purchase.entitlements.downloads {
         if entitlement.downloads.as_str() == Some("$undefined") {
             continue;
@@ -290,6 +333,7 @@ fn merge_purchase(
         if formats.is_empty() {
             continue;
         }
+        has_ebook = true;
         let book = books
             .entry(machine_name(key).to_string())
             .or_insert_with(|| Book {
@@ -299,6 +343,15 @@ fn merge_purchase(
             });
         book.formats.extend(formats);
         book.orders.insert((id.to_string(), bundle.clone()));
+    }
+    let keys = purchase.entitlements.keys;
+    if !has_ebook && !keys.is_empty() {
+        let tiers = keys
+            .iter()
+            .map(|k| unescape(&k.title).to_string())
+            .collect();
+        let title = bundle;
+        key_bundles.insert(id.to_string(), KeyBundle { title, tiers });
     }
     Ok(())
 }
@@ -443,11 +496,12 @@ impl HumbleConnector {
         };
 
         let mut books = BTreeMap::new();
+        let mut key_bundles = BTreeMap::new();
         let mut partial = ids.is_empty() || ids.len() >= LIST_LIMIT;
         for id in &ids {
             let loaded = self
                 .purchase(http, &cookie, id)
-                .and_then(|p| merge_purchase(&mut books, id, p));
+                .and_then(|p| merge_purchase(&mut books, &mut key_bundles, id, p));
             match loaded {
                 Ok(()) => {}
                 // A dead session fails every purchase; stop instead of grinding on.
@@ -474,8 +528,15 @@ impl HumbleConnector {
                 partial = true;
             }
         }
+        let book_count = live.len();
+        for (id, bundle) in &key_bundles {
+            if let Some(item) = key_bundle_item(id, bundle) {
+                live.insert(format!("bundle:{id}"));
+                out.push(Ok(FetchEvent::Item(item)));
+            }
+        }
         if let Some(e) = &enricher {
-            let note = format!("{} books", live.len());
+            let note = format!("{book_count} books");
             out.push(Ok(FetchEvent::Checkpoint(e.checkpoint(Value::Null, &note))));
         }
         if !partial {

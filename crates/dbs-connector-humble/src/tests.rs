@@ -169,6 +169,29 @@ fn skips_keys_and_products_with_no_ebook_download() {
 }
 
 #[test]
+fn a_purchase_with_only_keys_is_one_bundle_item_without_the_key() {
+    let mut server = mockito::Server::new();
+    let _l = mock_list(&mut server, &["k1"]);
+    let body = page(
+        true,
+        "userLibraryItem",
+        &json!({"title": "AI Bundle", "entitlements": {"downloads": [], "keys": [
+            {"title": "AI Bundle - $25 Tier",
+             "redemptionData": {"keyFormatted": "SECRET-KEY"}}]}}),
+    );
+    let _o = mock_order(&mut server, "k1", &body);
+    let jar = jar_file("keys", GOOD_JAR);
+    let events = run(&server, &ctx(Some(&jar)));
+    let items = items(&events);
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].external_id(), "bundle:k1");
+    assert_eq!(items[0].item_kind, "key_bundle");
+    assert_eq!(items[0].raw["tiers"], json!(["AI Bundle - $25 Tier"]));
+    assert!(!items[0].raw.to_string().contains("SECRET-KEY"));
+    assert!(has_marker(&events));
+}
+
+#[test]
 fn one_book_with_a_key_per_format_is_one_item() {
     let mut server = mockito::Server::new();
     let _l = mock_list(&mut server, &["k1"]);
