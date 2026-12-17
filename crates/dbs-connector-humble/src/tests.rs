@@ -156,7 +156,7 @@ fn skips_keys_and_products_with_no_ebook_download() {
     let body = page(
         true,
         "userLibraryItem",
-        &json!({"title": "B", "entitlements": {"downloads": [
+        &json!({"title": "B", "entitlements": {"keys": [], "downloads": [
             {"title": "Voucher", "downloads": "$undefined"},
             {"title": "Game", "downloads": [{"key": "game_windows", "platform": "windows",
                 "downloadStruct": [{"name": "exe"}]}]}]}}),
@@ -175,7 +175,7 @@ fn a_purchase_with_only_keys_is_one_bundle_item_without_the_key() {
     let body = page(
         true,
         "userLibraryItem",
-        &json!({"title": "AI Bundle", "entitlements": {"downloads": [], "keys": [
+        &json!({"title": "AI Bundle", "entitlements": {"keys": [], "downloads": [], "keys": [
             {"title": "AI Bundle - $25 Tier",
              "redemptionData": {"keyFormatted": "SECRET-KEY"}}]}}),
     );
@@ -198,7 +198,7 @@ fn one_book_with_a_key_per_format_is_one_item() {
     let body = page(
         true,
         "userLibraryItem",
-        &json!({"title": "B", "entitlements": {"downloads": [{"title": "$$Money", "downloads": [
+        &json!({"title": "B", "entitlements": {"keys": [], "downloads": [{"title": "$$Money", "downloads": [
             {"key": "money_pdf", "platform": "ebook", "downloadStruct": [{"name": "PDF"}]},
             {"key": "money_epub", "platform": "ebook", "downloadStruct": [{"name": "EPUB"}]}]}]}}),
     );
@@ -385,6 +385,65 @@ fn a_book_with_a_blank_identity_is_skipped_and_withholds_the_marker() {
         ),
     );
     let jar = jar_file("blank", GOOD_JAR);
+    let events = run(&server, &ctx(Some(&jar)));
+    assert_eq!(items(&events).len(), 1);
+    assert!(!has_marker(&events));
+}
+
+#[test]
+fn redirected_purchase_does_not_allow_reconciliation() {
+    let mut server = mockito::Server::new();
+    let _list = mock_list(&mut server, &["k1", "k2"]);
+    let good = server
+        .mock("GET", "/home/library/k1")
+        .with_body(purchase_page("Valid", &[("One", "one", &["pdf"])]))
+        .expect(2)
+        .create();
+    let redirect = server
+        .mock("GET", "/home/library/k2")
+        .with_status(302)
+        .with_header("location", "/home/library/k1")
+        .create();
+    let jar = jar_file("redirected-purchase", GOOD_JAR);
+    let events = run(&server, &ctx(Some(&jar)));
+    redirect.assert();
+    good.assert();
+    assert_eq!(items(&events).len(), 1);
+    assert!(!has_marker(&events));
+}
+
+#[test]
+fn mismatched_purchase_id_does_not_allow_reconciliation() {
+    let mut server = mockito::Server::new();
+    let _list = mock_list(&mut server, &["k1"]);
+    let wrong = page(
+        true,
+        "userLibraryItem",
+        &json!({"id": "k2", "entitlements": {"keys": [{"title": "Other"}], "downloads": []}}),
+    );
+    let _order = mock_order(&mut server, "k1", &wrong);
+    let jar = jar_file("mismatched-purchase", GOOD_JAR);
+    let events = run(&server, &ctx(Some(&jar)));
+    assert!(items(&events).is_empty());
+    assert!(!has_marker(&events));
+}
+
+#[test]
+fn missing_keys_does_not_allow_reconciliation() {
+    let mut server = mockito::Server::new();
+    let _list = mock_list(&mut server, &["k1", "k2"]);
+    let _valid = mock_order(
+        &mut server,
+        "k1",
+        &purchase_page("Valid", &[("One", "one", &["pdf"])]),
+    );
+    let incomplete = page(
+        true,
+        "userLibraryItem",
+        &json!({"id": "k2", "entitlements": {"downloads": []}}),
+    );
+    let _order = mock_order(&mut server, "k2", &incomplete);
+    let jar = jar_file("missing-purchase-keys", GOOD_JAR);
     let events = run(&server, &ctx(Some(&jar)));
     assert_eq!(items(&events).len(), 1);
     assert!(!has_marker(&events));
