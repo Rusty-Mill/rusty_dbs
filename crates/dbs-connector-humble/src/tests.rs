@@ -175,7 +175,7 @@ fn a_purchase_with_only_keys_is_one_bundle_item_without_the_key() {
     let body = page(
         true,
         "userLibraryItem",
-        &json!({"title": "AI Bundle", "entitlements": {"keys": [], "downloads": [], "keys": [
+        &json!({"title": "AI Bundle", "entitlements": {"downloads": [], "keys": [
             {"title": "AI Bundle - $25 Tier",
              "redemptionData": {"keyFormatted": "SECRET-KEY"}}]}}),
     );
