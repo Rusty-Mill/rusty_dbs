@@ -20,7 +20,8 @@
 //! like an empty library.
 //!
 //! Full enumeration, so a [`ReconcileMarker`] soft-deletes books that left
-//! the account; it is withheld when there are no rows or one is unreadable.
+//! the account. It requires a nonempty list of recognized product rows,
+//! each with a title and stable slug.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -202,9 +203,18 @@ fn authors(line: &str) -> Vec<String> {
     names
 }
 
-/// `external_id -> item` for every row of the license fragment, and whether
-/// every row was read (an untitled row cannot be, so deletion detection must
-/// not trust the result). Rows sharing an identity fail.
+fn book_slug(href: &str) -> Option<&str> {
+    let path = href.strip_prefix("/books/")?.split(['?', '#']).next()?;
+    let slug = path.strip_suffix('/').unwrap_or(path);
+    (slug.bytes().any(|b| b.is_ascii_alphanumeric())
+        && slug
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-._~".contains(&b)))
+    .then_some(slug)
+}
+
+/// Returns readable items and whether every product row had a stable identity.
+/// Rows sharing an identity fail.
 fn parse_licenses(fragment: &str) -> Result<(BTreeMap<String, BackupItem>, bool), ConnectorError> {
     // Bare `<tr>`s are dropped by an HTML parser unless a table holds them.
     let doc = Html::parse_document(&format!("<table><tbody>{fragment}</tbody></table>"));
@@ -220,7 +230,16 @@ fn parse_licenses(fragment: &str) -> Result<(BTreeMap<String, BackupItem>, bool)
         ));
     }
     let mut books = BTreeMap::new();
-    let mut complete = true;
+    // A layout change can leave recognizable product fields outside the rows we ingest.
+    let product_fields = selector(
+        r#".license-row, [is-meap], .product-title, .product-authorship, a[href^="/books/"]"#,
+    );
+    let mut complete = doc.select(&product_fields).all(|field| {
+        std::iter::once(field)
+            .chain(field.ancestors().filter_map(scraper::ElementRef::wrap))
+            .find(|el| el.value().name() == "tr")
+            .is_some_and(|row| rows.matches(&row))
+    });
     for row in doc.select(&rows) {
         let title = row
             .select(&title_sel)
@@ -232,13 +251,11 @@ fn parse_licenses(fragment: &str) -> Result<(BTreeMap<String, BackupItem>, bool)
             continue;
         }
         let meap = row.value().attr("is-meap") == Some("true");
-        let slug = row
+        let mut slugs = row
             .select(&link_sel)
-            .next()
-            .and_then(|a| a.value().attr("href"))
-            .and_then(|h| h.strip_prefix("/books/"))
-            .and_then(|h| h.split(['?', '#', '/']).next())
-            .filter(|s| !s.is_empty());
+            .map(|a| a.value().attr("href").and_then(book_slug));
+        let slug = slugs.next().flatten();
+        complete &= slug.is_some() && slugs.all(|candidate| candidate == slug);
         let by = row
             .select(&author_sel)
             .next()

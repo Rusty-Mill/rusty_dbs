@@ -1,7 +1,7 @@
 //! Real-binary test (ADR-0001): spawns `dbs-connector-manning` against a mock
 //! Manning API and checks the books land in storage.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -32,16 +32,8 @@ fn handshake_declares_cookie_capture_and_its_secret() {
 }
 
 #[test]
-fn a_full_run_against_a_mock_api_commits_books() {
+fn only_complete_full_runs_can_sweep_a_stored_slug() {
     let mut server = mockito::Server::new();
-    let _page = server
-        .mock("GET", mockito::Matcher::Any)
-        .match_header("cookie", "sess=abc")
-        .with_body(
-            r#"<tr class="license-row"><td><a href="/books/one"></a>
-               <div class="product-title">One</div></td></tr>"#,
-        )
-        .create();
     let jar = std::env::temp_dir().join(format!("dbs-manning-it-{}.txt", std::process::id()));
     std::fs::write(
         &jar,
@@ -59,9 +51,6 @@ fn a_full_run_against_a_mock_api_commits_books() {
     let source = storage
         .upsert_source("mn", "manning", &rc.plugin_id, "{}", 1)
         .unwrap();
-    let run_id = storage
-        .begin_run(source.id, &rc.plugin_id, "full", None)
-        .unwrap();
     let wire_ctx = WireRunContext {
         source_id: source.id,
         source_name: "mn".to_string(),
@@ -73,7 +62,7 @@ fn a_full_run_against_a_mock_api_commits_books() {
             "MANNING_COOKIES_FILE".to_string(),
             jar.to_string_lossy().to_string(),
         )]),
-        run_id,
+        run_id: 0,
         mode: "full".to_string(),
         full_refresh: true,
         limit: None,
@@ -84,13 +73,57 @@ fn a_full_run_against_a_mock_api_commits_books() {
         http_timeout: 30.0,
         http_rate_limit_per_min: 0,
     };
-    let outcome = run_connector_subprocess(&mut storage, &rc, wire_ctx, 0.5, 500, None).unwrap();
-    let _ = std::fs::remove_file(&jar);
+    let mut run = |html: &str, seen, expected: &[&str]| {
+        let page = server
+            .mock(
+                "GET",
+                "/dashboard/getLicensesAjax?order=lastUpdated&sort=desc&filter=book",
+            )
+            .match_header("cookie", "sess=abc")
+            .with_body(html)
+            .create();
+        let mut ctx = wire_ctx.clone();
+        ctx.run_id = storage
+            .begin_run(source.id, &rc.plugin_id, "full", None)
+            .unwrap();
+        let outcome = run_connector_subprocess(&mut storage, &rc, ctx, 1.0, 500, None).unwrap();
+        page.assert();
+        assert!(outcome.error.is_none(), "{:?}", outcome.error);
+        assert_eq!(outcome.items_seen, seen);
+        assert_eq!(
+            storage.live_external_ids(source.id, None).unwrap(),
+            expected
+                .iter()
+                .map(|id| id.to_string())
+                .collect::<HashSet<_>>()
+        );
+    };
 
-    assert!(outcome.error.is_none(), "{:?}", outcome.error);
-    assert_eq!(outcome.items_seen, 1);
-    assert!(storage
-        .live_external_ids(source.id, None)
-        .unwrap()
-        .contains("one"));
+    let old = r#"<tr class="license-row"><td class="product-title"><a href="/books/old">Old</a></td></tr>"#;
+    let new = r#"<tr class="license-row"><td class="product-title"><a href="/books/new">New</a>
+        <a href="/books/new/?view=cover#image"></a></td></tr>"#;
+    for broken in [
+        r#"<tr class="license-row"><td class="product-title">Old</td></tr>"#,
+        r#"<tr class="license-row"><td class="product-title"><a href="/books/#old">Old</a></td></tr>"#,
+        r#"<tr class="license-row"><td class="product-title"><a href="/books/../old">Old</a></td></tr>"#,
+        r#"<tr class="license-row"><td class="product-title"><a href="/books/#old">Old</a><a href="/books/alternate"></a></td></tr>"#,
+    ] {
+        run(old, 1, &["old"]);
+        run(&format!("{new}{broken}"), 2, &["old", "new", "title:old"]);
+    }
+    run(old, 1, &["old"]);
+    let conflicting = r#"<tr class="license-row"><td class="product-title"><a href="/books/first">Old</a>
+        <a href="/books/alternate"></a></td></tr>"#;
+    run(&format!("{new}{conflicting}"), 2, &["old", "new", "first"]);
+    run(old, 1, &["old"]);
+    let changed = old.replace("license-row", "changed-row");
+    run(&format!("{new}{changed}"), 1, &["old", "new"]);
+    run(old, 1, &["old"]);
+    run(
+        &format!(r#"{new}<div class="product-title">Old</div>"#),
+        1,
+        &["old", "new"],
+    );
+    run(new, 1, &["new"]);
+    std::fs::remove_file(jar).unwrap();
 }

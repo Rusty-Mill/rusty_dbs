@@ -7,13 +7,14 @@ const JAR: &str = "# Netscape HTTP Cookie File\n\
     #HttpOnly_.manning.com\tTRUE\t/\tTRUE\t0\tsess\tabc\n\
     .login.manning.com\tTRUE\t/\tTRUE\t0\tother\tzzz\n";
 
-const LICENSES: &str = r#"
+const VALID_LICENSES: &str = r#"
   <tr class="license-row" is-meap="false"><td><a href="/books/rust-in-action"><img></a>
     <div class="product-title">Rust in Action</div>
     <div class="product-authorship">Tim McNamara Foreword by Someone</div></td></tr>
   <tr class="license-row" is-meap="true"><td><a href="/books/zero-to-production?a=b"></a>
-    <div class="product-title"> Zero To Production </div></td></tr>
-  <tr class="license-row"><td><div class="product-title">No  Link</div></td></tr>"#;
+    <div class="product-title"> Zero To Production </div></td></tr>"#;
+const FALLBACK: &str =
+    r#"<tr class="license-row"><td><div class="product-title">No  Link</div></td></tr>"#;
 
 fn jar_file(tag: &str, contents: &str) -> PathBuf {
     let path = std::env::temp_dir().join(format!("dbs-manning-{}-{tag}.txt", std::process::id()));
@@ -64,7 +65,7 @@ fn mock_list(server: &mut mockito::ServerGuard, body: &str) -> mockito::Mock {
 #[test]
 fn parses_books_meaps_and_slug_fallback() {
     let mut server = mockito::Server::new();
-    let _d = mock_list(&mut server, LICENSES);
+    let _d = mock_list(&mut server, &format!("{VALID_LICENSES}{FALLBACK}"));
     let jar = jar_file("ok", JAR);
     let ev = run(&server, &ctx(Some(&jar)));
     let items: Vec<&BackupItem> = ev
@@ -91,10 +92,7 @@ fn parses_books_meaps_and_slug_fallback() {
         .find(|i| i.external_id() == "rust-in-action")
         .unwrap();
     assert_eq!(rust.raw["authors"], json!(["Tim McNamara"]));
-    assert!(matches!(
-        ev.last(),
-        Some(Ok(FetchEvent::ReconcileMarker(_)))
-    ));
+    assert_eq!(ev.len(), items.len());
 }
 
 #[test]
@@ -193,14 +191,31 @@ fn run_html(tag: &str, html: &str) -> Vec<Result<FetchEvent, ConnectorError>> {
     let mut server = mockito::Server::new();
     let _d = mock_list(&mut server, html);
     let jar = jar_file(tag, JAR);
-    run(&server, &ctx(Some(&jar)))
+    let events = run(&server, &ctx(Some(&jar)));
+    std::fs::remove_file(jar).unwrap();
+    events
+}
+
+#[test]
+fn complete_fragment_emits_exact_slug_set() {
+    let events = run_html("complete", VALID_LICENSES);
+    let [Ok(FetchEvent::Item(_)), Ok(FetchEvent::Item(_)), Ok(FetchEvent::ReconcileMarker(marker))] =
+        events.as_slice()
+    else {
+        panic!("unexpected events: {events:?}")
+    };
+    assert_eq!(marker.scope, "source");
+    assert_eq!(
+        marker.live_ids,
+        HashSet::from(["rust-in-action".into(), "zero-to-production".into()])
+    );
 }
 
 #[test]
 fn an_untitled_row_keeps_the_rest_but_withholds_the_marker() {
     let ev = run_html(
         "untitled",
-        r#"<tr class="license-row"><td class="product-title">A</td></tr>
+        r#"<tr class="license-row"><td class="product-title"><a href="/books/a">A</a></td></tr>
                <tr class="license-row"><td class="product-title"></td></tr>"#,
     );
     assert_eq!(ev.len(), 1);
