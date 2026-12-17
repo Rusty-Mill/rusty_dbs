@@ -34,23 +34,27 @@ fn handshake_declares_cookie_capture_and_its_secret() {
 #[test]
 fn a_full_run_against_a_mock_api_commits_books() {
     let mut server = mockito::Server::new();
+    let chunk = |value: &str| {
+        let payload = serde_json::json!(format!(r#"{{"logged_in":true,{value}}}"#));
+        format!("<script>self.__next_f.push([1,{payload}])</script>")
+    };
     let _list = server
-        .mock("GET", "/api/v1/user/order?ajax=true")
-        .match_header("cookie", "_simpleauth_sess=tok")
-        .with_body(r#"[{"gamekey": "k1"}]"#)
+        .mock("GET", "/home/library")
+        .match_header("cookie", "ory_session_stoiccohens510ht9xek=tok")
+        .with_body(chunk(r#""bundleItems":[{"id":"k1"}]"#))
         .create();
     let _order = server
-        .mock("GET", "/api/v1/order/k1?ajax=true&all_tpkds=true")
-        .with_body(
-            r#"{"product": {"human_name": "B"}, "created": "2020-01-01T00:00:00",
-                "subproducts": [{"human_name": "One", "machine_name": "one",
-                  "downloads": [{"platform": "ebook", "download_struct": [{"name": "epub"}]}]}]}"#,
-        )
+        .mock("GET", "/home/library/k1")
+        .with_body(chunk(
+            r#""userLibraryItem":{"title":"B","entitlements":{"downloads":[{"title":"One",
+              "downloads":[{"key":"one_ebook","platform":"ebook",
+              "downloadStruct":[{"name":"epub"}]}]}]}}"#,
+        ))
         .create();
     let jar = std::env::temp_dir().join(format!("dbs-humble-it-{}.txt", std::process::id()));
     std::fs::write(
         &jar,
-        "# Netscape HTTP Cookie File\n.humblebundle.com\tTRUE\t/\tTRUE\t0\t_simpleauth_sess\ttok\n",
+        "# Netscape HTTP Cookie File\n.humblebundle.com\tTRUE\t/\tTRUE\t0\tory_session_stoiccohens510ht9xek\ttok\n",
     )
     .unwrap();
 
