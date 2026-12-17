@@ -58,8 +58,6 @@ struct PurchaseStub {
 
 #[derive(Deserialize)]
 struct Purchase {
-    // Some payloads omit the ID; the response URL must still match exactly.
-    id: Option<String>,
     #[serde(default)]
     title: String,
     entitlements: Entitlements,
@@ -213,7 +211,11 @@ impl HumbleConnector {
         }
         let page = self.page(http, cookie, &format!("/home/library/{id}"))?;
         let purchase: Purchase = value_of(&page, "userLibraryItem")?;
-        if purchase.id.as_deref().is_some_and(|found| found != id) {
+        // The URL's id is the page's `productEntitlementId`; the item's own
+        // `id` is a different one. Some payloads may omit it: the response
+        // URL has already been checked.
+        let found = value_of::<String>(&page, "productEntitlementId").ok();
+        if found.is_some_and(|found| found != id) {
             return Err(ConnectorError::Transient(
                 "Humble library response purchase ID did not match the request".to_string(),
             ));
@@ -514,6 +516,8 @@ impl HumbleConnector {
         let mut books = BTreeMap::new();
         let mut key_bundles = BTreeMap::new();
         let mut partial = ids.is_empty() || ids.len() >= LIST_LIMIT;
+        let mut failed = 0;
+        let mut first_failure = None;
         for id in &ids {
             let loaded = self
                 .purchase(http, &cookie, id)
@@ -525,7 +529,15 @@ impl HumbleConnector {
                 Err(e) => {
                     eprintln!("humble: purchase {id} skipped ({e}) — deletion detection skipped");
                     partial = true;
+                    failed += 1;
+                    first_failure.get_or_insert(e);
                 }
+            }
+        }
+        // The host drops stderr on success: a run that read nothing must fail.
+        if failed == ids.len() {
+            if let Some(e) = first_failure {
+                return vec![Err(e)];
             }
         }
 

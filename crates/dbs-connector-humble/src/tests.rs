@@ -412,20 +412,38 @@ fn redirected_purchase_does_not_allow_reconciliation() {
     assert!(!has_marker(&events));
 }
 
+/// A purchase page as Humble serves it: the item has its own `id`, and the
+/// URL's id arrives beside it as `productEntitlementId`.
+fn entitlement_page(entitlement_id: &str) -> String {
+    let item = json!({"id": "item-own-id", "title": "B",
+        "entitlements": {"keys": [{"title": "Tier"}], "downloads": []}});
+    page(true, "userLibraryItem", &item)
+        + &page(true, "productEntitlementId", &json!(entitlement_id))
+}
+
+#[test]
+fn the_items_own_id_need_not_be_the_purchase_id() {
+    let mut server = mockito::Server::new();
+    let _list = mock_list(&mut server, &["k1"]);
+    let _order = mock_order(&mut server, "k1", &entitlement_page("k1"));
+    let jar = jar_file("own-id", GOOD_JAR);
+    let events = run(&server, &ctx(Some(&jar)));
+    assert_eq!(items(&events).len(), 1);
+    assert!(has_marker(&events));
+}
+
 #[test]
 fn mismatched_purchase_id_does_not_allow_reconciliation() {
     let mut server = mockito::Server::new();
     let _list = mock_list(&mut server, &["k1"]);
-    let wrong = page(
-        true,
-        "userLibraryItem",
-        &json!({"id": "k2", "entitlements": {"keys": [{"title": "Other"}], "downloads": []}}),
-    );
-    let _order = mock_order(&mut server, "k1", &wrong);
+    let _order = mock_order(&mut server, "k1", &entitlement_page("k2"));
     let jar = jar_file("mismatched-purchase", GOOD_JAR);
     let events = run(&server, &ctx(Some(&jar)));
-    assert!(items(&events).is_empty());
-    assert!(!has_marker(&events));
+    // Every purchase failed, so the run fails rather than succeeding empty.
+    assert!(matches!(
+        events.as_slice(),
+        [Err(ConnectorError::Transient(_))]
+    ));
 }
 
 #[test]
