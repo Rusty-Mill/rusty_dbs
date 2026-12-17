@@ -14,6 +14,7 @@ yet, so everything so far is under Unreleased.
 - **Settings page**: the sidebar's Advanced items (Connectors, API keys, Verify) now sit behind one Settings entry with a sub-nav, plus a new per-source panel that edits connector options, media flags and VPN in place (`PUT /api/sources/:name/settings`; `GET /api/sources` now returns each source's options). Reuses the Add source schema form.
 
 ### Fixed
+- **Humble Bundle backups after the site rebuild**: Humble removed its `/api/v1/` order API (every run failed with HTTP 404). The connector now reads the signed-in library pages and requires the new `ory_session_*` login cookie, so sign in to Humble again. A purchase that only gives keys is kept as one `key_bundle` item (name and tier, never the key).
 - **Dependency install on a read-only Python env**: when `pip` fails with a read-only file system (e.g. a venv baked into a container image), the install error now says to create a writable venv and put it first on `PATH` (fixed text, pip output still never echoed).
 
 ### Added

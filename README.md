@@ -140,7 +140,7 @@ same "Sign in here" button on the API keys page (the session is saved as a
 
 | Connector type | Source | Secret |
 | --- | --- | --- |
-| `humble` | Humble Bundle ebooks (order API) | `HUMBLE_COOKIES_FILE` |
+| `humble` | Humble Bundle ebooks (library pages) | `HUMBLE_COOKIES_FILE` |
 | `packt` | Packt ebooks (entitlements API) | `PACKT_COOKIES_FILE` |
 | `manning` | Manning books and MEAPs (dashboard) | `MANNING_COOKIES_FILE` |
 | `ebook_csv` | A Kindle export, or hand-kept entries: `path`, `store` | none |
