@@ -14,8 +14,14 @@
 //! back to `title:<normalized title>`. MEAP (early access) books are tagged
 //! `meap`. ISBN and formats are not on the dashboard.
 //!
-//! A signed-out request is redirected to the login host: any final URL but
-//! the one asked for is an Auth error. A non-empty fragment with no product
+//! The site's session cookie lapses long before the sign-in does, and is
+//! replaced by a `Set-Cookie` on a redirect of the dashboard page. So the
+//! dashboard is loaded first and redirects are followed here, keeping new
+//! cookies; the list request then carries the fresh session.
+//!
+//! A signed-out request is redirected to the login host, which is never
+//! followed: that, or a list answered from any URL but the one asked for, is
+//! an Auth error. A non-empty fragment with no product
 //! row is an error too, so a changed layout fails loudly instead of looking
 //! like an empty library.
 //!
@@ -23,9 +29,8 @@
 //! the account. It requires a nonempty list of recognized product rows,
 //! each with a title and stable slug.
 
-use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use dbs_connector_support::{EnrichConfig, Enricher};
 use dbs_core::{
@@ -36,10 +41,12 @@ use scraper::{Html, Selector};
 use serde_json::{json, Value};
 
 const DEFAULT_BASE_URL: &str = "https://www.manning.com";
+const DASHBOARD_PATH: &str = "/dashboard/index";
 const LICENSES_PATH: &str = "/dashboard/getLicensesAjax?order=lastUpdated&sort=desc&filter=book";
 const COOKIE_HOST: &str = "www.manning.com";
 const SECRET_KEY: &str = "MANNING_COOKIES_FILE";
 const UA: &str = "library-inventory/0.1";
+const MAX_REDIRECTS: usize = 5;
 
 pub struct ManningConnector {
     base_url: String,
@@ -83,36 +90,77 @@ impl ManningConnector {
         self
     }
 
-    fn licenses(
+    /// GET `path`, following redirects within the site and keeping the
+    /// cookies they set. Returns the final URL and body.
+    fn get(
         &self,
-        http: &RefCell<ManagedHttpClient>,
-        cookie: &str,
-    ) -> Result<String, ConnectorError> {
-        let url = format!("{}{LICENSES_PATH}", self.base_url);
-        let expected = reqwest::Url::parse(&url)
+        http: &mut ManagedHttpClient,
+        cookies: &mut BTreeMap<String, String>,
+        path: &str,
+    ) -> Result<(reqwest::Url, String), ConnectorError> {
+        let mut url = reqwest::Url::parse(&format!("{}{path}", self.base_url))
             .map_err(|_| ConnectorError::Config("invalid Manning URL".to_string()))?;
-        let response = http
-            .borrow_mut()
-            .request(reqwest::Method::GET, &url, |b| {
-                b.header("Cookie", cookie)
-                    .header("User-Agent", UA)
-                    .header("X-Requested-With", "XMLHttpRequest")
-            })
-            .map_err(classify)?;
-        if response.url() != &expected {
+        let origin = url.origin();
+        for _ in 0..=MAX_REDIRECTS {
+            let header = cookies
+                .iter()
+                .map(|(name, value)| format!("{name}={value}"))
+                .collect::<Vec<_>>()
+                .join("; ");
+            let response = http
+                .request(reqwest::Method::GET, url.as_str(), |b| {
+                    b.header("Cookie", &header)
+                        .header("User-Agent", UA)
+                        .header("X-Requested-With", "XMLHttpRequest")
+                })
+                .map_err(classify)?;
+            for set in response.headers().get_all(reqwest::header::SET_COOKIE) {
+                let pair = set.to_str().ok().and_then(|s| s.split(';').next());
+                if let Some((name, value)) = pair.and_then(|p| p.split_once('=')) {
+                    cookies.insert(name.trim().to_string(), value.trim().to_string());
+                }
+            }
+            if !response.status().is_redirection() {
+                return response
+                    .text()
+                    .map(|body| (url, body))
+                    .map_err(|e| ConnectorError::Transient(format!("unreadable response: {e}")));
+            }
+            url = response
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|l| l.to_str().ok())
+                .and_then(|l| url.join(l).ok())
+                .filter(|next| next.origin() == origin)
+                .ok_or_else(logged_out)?;
+        }
+        Err(logged_out())
+    }
+
+    fn licenses(&self, cookie: &str) -> Result<String, ConnectorError> {
+        // The host's client follows redirects itself and drops their cookies.
+        let client = reqwest::blocking::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(60))
+            .build()
+            .map_err(|e| ConnectorError::Config(format!("cannot build HTTP client: {e}")))?;
+        let mut http = ManagedHttpClient::new(client);
+        let mut cookies: BTreeMap<String, String> = cookie
+            .split("; ")
+            .filter_map(|pair| pair.split_once('='))
+            .map(|(name, value)| (name.to_string(), value.to_string()))
+            .collect();
+        self.get(&mut http, &mut cookies, DASHBOARD_PATH)?;
+        let (url, body) = self.get(&mut http, &mut cookies, LICENSES_PATH)?;
+        if !url.as_str().ends_with(LICENSES_PATH) {
             return Err(logged_out());
         }
-        response
-            .text()
-            .map_err(|e| ConnectorError::Transient(format!("unreadable response: {e}")))
+        Ok(body)
     }
 
     fn collect_events(&self, ctx: &RunContext) -> Result<Vec<FetchEvent>, ConnectorError> {
-        let http = ctx.http.as_ref().ok_or_else(|| {
-            ConnectorError::Config("Manning connector requires managed HTTP".into())
-        })?;
         let cookie = session_cookie(ctx)?;
-        let (mut books, complete) = parse_licenses(&self.licenses(http, &cookie)?)?;
+        let (mut books, complete) = parse_licenses(&self.licenses(&cookie)?)?;
 
         let mut enricher = Enricher::new(&self.enrich, ctx);
         if let Some(e) = enricher.as_mut() {
