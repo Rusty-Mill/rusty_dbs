@@ -46,7 +46,7 @@ fn a_full_run_against_a_mock_api_commits_books() {
     let _order = server
         .mock("GET", "/home/library/k1")
         .with_body(chunk(
-            r#""userLibraryItem":{"title":"B","entitlements":{"downloads":[{"title":"One",
+            r#""userLibraryItem":{"title":"B","entitlements":{"keys":[],"downloads":[{"title":"One",
               "downloads":[{"key":"one_ebook","platform":"ebook",
               "downloadStruct":[{"name":"epub"}]}]}]}}"#,
         ))
