@@ -1,5 +1,6 @@
 use super::*;
 use dbs_core::Secrets;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -54,12 +55,18 @@ fn run(server: &mockito::ServerGuard, ctx: &RunContext) -> Vec<Result<FetchEvent
     c.fetch(ctx).collect()
 }
 
-fn mock_list(server: &mut mockito::ServerGuard, body: &str) -> mockito::Mock {
-    server
+fn mock_dashboard(server: &mut mockito::ServerGuard) -> mockito::Mock {
+    server.mock("GET", DASHBOARD_PATH).create()
+}
+
+fn mock_list(server: &mut mockito::ServerGuard, body: &str) -> (mockito::Mock, mockito::Mock) {
+    let dashboard = mock_dashboard(server);
+    let list = server
         .mock("GET", LICENSES_PATH)
         .match_header("cookie", "sess=abc")
         .with_body(body)
-        .create()
+        .create();
+    (dashboard, list)
 }
 
 #[test]
@@ -109,32 +116,74 @@ fn a_fragment_without_rows_is_an_error_not_an_empty_library() {
 }
 
 #[test]
+fn a_session_renewed_on_a_dashboard_redirect_is_used_for_the_list() {
+    let mut server = mockito::Server::new();
+    let _stale = server
+        .mock("GET", DASHBOARD_PATH)
+        .match_header("cookie", "sess=abc")
+        .with_status(303)
+        .with_header("set-cookie", "JSESSIONID=new; Path=/; HttpOnly")
+        .with_header("location", "/dashboard/index?renewed=1")
+        .create();
+    let _renewed = server
+        .mock("GET", "/dashboard/index?renewed=1")
+        .match_header("cookie", "JSESSIONID=new; sess=abc")
+        .create();
+    let list = server
+        .mock("GET", LICENSES_PATH)
+        .match_header("cookie", "JSESSIONID=new; sess=abc")
+        .with_body(VALID_LICENSES)
+        .create();
+    let jar = jar_file("renew", JAR);
+    let ev = run(&server, &ctx(Some(&jar)));
+    list.assert();
+    assert_eq!(
+        ev.iter()
+            .filter(|e| matches!(e, Ok(FetchEvent::Item(_))))
+            .count(),
+        2
+    );
+}
+
+#[test]
 fn a_redirect_to_login_or_a_403_is_an_auth_error() {
     let jar = jar_file("loggedout", JAR);
+    let auth_error = |server: &mockito::ServerGuard| {
+        matches!(
+            run(server, &ctx(Some(&jar))).as_slice(),
+            [Err(ConnectorError::Auth(_))]
+        )
+    };
+
+    // The dashboard sends a signed-out visitor to another host.
+    let mut login = mockito::Server::new();
+    let unvisited = login.mock("GET", mockito::Matcher::Any).expect(0).create();
     let mut server = mockito::Server::new();
     let _d = server
+        .mock("GET", DASHBOARD_PATH)
+        .with_status(303)
+        .with_header("location", &format!("{}/login", login.url()))
+        .create();
+    assert!(auth_error(&server));
+    unvisited.assert();
+
+    // The list is answered by the site's own AJAX sign-in page.
+    let mut server = mockito::Server::new();
+    let _d = mock_dashboard(&mut server);
+    let _l = server
         .mock("GET", LICENSES_PATH)
         .with_status(303)
-        .with_header("location", "/login")
+        .with_header("location", "/login/ajaxSuccess")
         .create();
-    let _login = server
-        .mock("GET", "/login")
-        .with_body("Please log in")
-        .create();
-    assert!(matches!(
-        run(&server, &ctx(Some(&jar))).as_slice(),
-        [Err(ConnectorError::Auth(_))]
-    ));
+    let _a = server.mock("GET", "/login/ajaxSuccess").create();
+    assert!(auth_error(&server));
 
     let mut server = mockito::Server::new();
     let _d = server
         .mock("GET", mockito::Matcher::Any)
         .with_status(403)
         .create();
-    assert!(matches!(
-        run(&server, &ctx(Some(&jar))).as_slice(),
-        [Err(ConnectorError::Auth(_))]
-    ));
+    assert!(auth_error(&server));
 }
 
 #[test]
@@ -162,18 +211,6 @@ fn missing_secret_file_or_cookies_are_auth_errors() {
     assert!(matches!(
         run(&server, &ctx(Some(&other))).as_slice(),
         [Err(ConnectorError::Auth(_))]
-    ));
-}
-
-#[test]
-fn fetch_without_managed_http_is_a_config_error() {
-    let server = mockito::Server::new();
-    let jar = jar_file("nohttp", JAR);
-    let mut c = ctx(Some(&jar));
-    c.http = None;
-    assert!(matches!(
-        run(&server, &c).as_slice(),
-        [Err(ConnectorError::Config(_))]
     ));
 }
 

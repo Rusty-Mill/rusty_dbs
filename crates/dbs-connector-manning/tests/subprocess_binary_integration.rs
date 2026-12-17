@@ -73,6 +73,7 @@ fn only_complete_full_runs_can_sweep_a_stored_slug() {
         http_timeout: 30.0,
         http_rate_limit_per_min: 0,
     };
+    let _dashboard = server.mock("GET", "/dashboard/index").create();
     let mut run = |html: &str, seen, expected: &[&str]| {
         let page = server
             .mock(
