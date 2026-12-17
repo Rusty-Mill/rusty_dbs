@@ -58,6 +58,8 @@ struct PurchaseStub {
 
 #[derive(Deserialize)]
 struct Purchase {
+    // Some payloads omit the ID; the response URL must still match exactly.
+    id: Option<String>,
     #[serde(default)]
     title: String,
     entitlements: Entitlements,
@@ -68,7 +70,7 @@ struct Entitlements {
     // Required: a changed or truncated payload must fail the purchase, not
     // read as one with no books (which would let the sweep delete them).
     downloads: Vec<Entitlement>,
-    #[serde(default)]
+    // Missing key data is not proof that a purchase has no key entitlements.
     keys: Vec<KeyStub>,
 }
 
@@ -168,14 +170,22 @@ impl HumbleConnector {
         path: &str,
     ) -> Result<String, ConnectorError> {
         let url = format!("{}{path}", self.base_url);
-        let html = http
+        let expected = reqwest::Url::parse(&url)
+            .map_err(|_| ConnectorError::Config("invalid Humble library URL".to_string()))?;
+        let response = http
             .borrow_mut()
             .request(reqwest::Method::GET, &url, |b| {
                 b.header("Cookie", cookie)
                     .header("User-Agent", UA)
                     .header("Accept", "text/html")
             })
-            .map_err(classify)?
+            .map_err(classify)?;
+        if response.url() != &expected {
+            return Err(ConnectorError::Transient(
+                "Humble library response URL did not match the request".to_string(),
+            ));
+        }
+        let html = response
             .text()
             .map_err(|e| ConnectorError::Transient(format!("unreadable response: {e}")))?;
         Ok(payload(&html))
@@ -202,7 +212,13 @@ impl HumbleConnector {
             return Err(ConnectorError::Transient(format!("odd purchase id {id:?}")));
         }
         let page = self.page(http, cookie, &format!("/home/library/{id}"))?;
-        value_of(&page, "userLibraryItem")
+        let purchase: Purchase = value_of(&page, "userLibraryItem")?;
+        if purchase.id.as_deref().is_some_and(|found| found != id) {
+            return Err(ConnectorError::Transient(
+                "Humble library response purchase ID did not match the request".to_string(),
+            ));
+        }
+        Ok(purchase)
     }
 }
 
