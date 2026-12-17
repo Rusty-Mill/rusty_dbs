@@ -73,14 +73,24 @@ fn only_complete_full_runs_can_sweep_a_stored_slug() {
         http_timeout: 30.0,
         http_rate_limit_per_min: 0,
     };
-    let _dashboard = server.mock("GET", "/dashboard/index").create();
+    let _dashboard = server
+        .mock("GET", "/dashboard/index")
+        .match_header("cookie", "sess=abc")
+        .with_status(303)
+        .with_header("set-cookie", "sess=fresh; Path=/; HttpOnly")
+        .with_header("location", "/dashboard/renewed")
+        .create();
+    let _renewed = server
+        .mock("GET", "/dashboard/renewed")
+        .match_header("cookie", "sess=fresh")
+        .create();
     let mut run = |html: &str, seen, expected: &[&str]| {
         let page = server
             .mock(
                 "GET",
                 "/dashboard/getLicensesAjax?order=lastUpdated&sort=desc&filter=book",
             )
-            .match_header("cookie", "sess=abc")
+            .match_header("cookie", "sess=fresh")
             .with_body(html)
             .create();
         let mut ctx = wire_ctx.clone();
