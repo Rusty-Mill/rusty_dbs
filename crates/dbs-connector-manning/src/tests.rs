@@ -7,13 +7,13 @@ const JAR: &str = "# Netscape HTTP Cookie File\n\
     #HttpOnly_.manning.com\tTRUE\t/\tTRUE\t0\tsess\tabc\n\
     .login.manning.com\tTRUE\t/\tTRUE\t0\tother\tzzz\n";
 
-const DASHBOARD: &str = r#"<html><body><table id="productTable"><tbody>
-  <tr class="license-row" data-is-meap="false"><td class="product-title">Rust in Action</td>
-    <td><form class="download-form" name="downloadForm-rust-in-action"></form></td></tr>
-  <tr class="license-row" data-is-meap="true"><td class="product-title"> Zero To Production </td>
-    <td><form class="download-form" name="downloadForm-zero-to-production"></form></td></tr>
-  <tr class="license-row"><td class="product-title">No  Form</td></tr>
-</tbody></table></body></html>"#;
+const LICENSES: &str = r#"
+  <tr class="license-row" is-meap="false"><td><a href="/books/rust-in-action"><img></a>
+    <div class="product-title">Rust in Action</div>
+    <div class="product-authorship">Tim McNamara Foreword by Someone</div></td></tr>
+  <tr class="license-row" is-meap="true"><td><a href="/books/zero-to-production?a=b"></a>
+    <div class="product-title"> Zero To Production </div></td></tr>
+  <tr class="license-row"><td><div class="product-title">No  Link</div></td></tr>"#;
 
 fn jar_file(tag: &str, contents: &str) -> PathBuf {
     let path = std::env::temp_dir().join(format!("dbs-manning-{}-{tag}.txt", std::process::id()));
@@ -53,9 +53,9 @@ fn run(server: &mockito::ServerGuard, ctx: &RunContext) -> Vec<Result<FetchEvent
     c.fetch(ctx).collect()
 }
 
-fn mock_dashboard(server: &mut mockito::ServerGuard, body: &str) -> mockito::Mock {
+fn mock_list(server: &mut mockito::ServerGuard, body: &str) -> mockito::Mock {
     server
-        .mock("GET", DASHBOARD_PATH)
+        .mock("GET", LICENSES_PATH)
         .match_header("cookie", "sess=abc")
         .with_body(body)
         .create()
@@ -64,7 +64,7 @@ fn mock_dashboard(server: &mut mockito::ServerGuard, body: &str) -> mockito::Moc
 #[test]
 fn parses_books_meaps_and_slug_fallback() {
     let mut server = mockito::Server::new();
-    let _d = mock_dashboard(&mut server, DASHBOARD);
+    let _d = mock_list(&mut server, LICENSES);
     let jar = jar_file("ok", JAR);
     let ev = run(&server, &ctx(Some(&jar)));
     let items: Vec<&BackupItem> = ev
@@ -77,7 +77,7 @@ fn parses_books_meaps_and_slug_fallback() {
     let ids: Vec<&str> = items.iter().map(|i| i.external_id()).collect();
     assert_eq!(
         ids,
-        ["rust-in-action", "title:no form", "zero-to-production"]
+        ["rust-in-action", "title:no link", "zero-to-production"]
     );
     let meap = items
         .iter()
@@ -86,6 +86,11 @@ fn parses_books_meaps_and_slug_fallback() {
     assert_eq!(meap.title.as_deref(), Some("Zero To Production"));
     assert_eq!(meap.tags, ["manning", "meap"]);
     assert_eq!(meap.raw["is_meap"], true);
+    let rust = items
+        .iter()
+        .find(|i| i.external_id() == "rust-in-action")
+        .unwrap();
+    assert_eq!(rust.raw["authors"], json!(["Tim McNamara"]));
     assert!(matches!(
         ev.last(),
         Some(Ok(FetchEvent::ReconcileMarker(_)))
@@ -93,21 +98,31 @@ fn parses_books_meaps_and_slug_fallback() {
 }
 
 #[test]
-fn empty_table_yields_no_items_and_no_marker() {
-    let mut server = mockito::Server::new();
-    let _d = mock_dashboard(
-        &mut server,
-        r#"<table id="productTable"><tbody></tbody></table>"#,
-    );
-    let jar = jar_file("empty", JAR);
-    assert!(run(&server, &ctx(Some(&jar))).is_empty());
+fn an_empty_list_yields_no_items_and_no_marker() {
+    assert!(run_html("empty", "\n  \n").is_empty());
 }
 
 #[test]
-fn page_without_a_product_table_or_a_403_is_an_auth_error() {
+fn a_fragment_without_rows_is_an_error_not_an_empty_library() {
+    assert!(matches!(
+        run_html("changed", "<div>new layout</div>").as_slice(),
+        [Err(ConnectorError::Transient(_))]
+    ));
+}
+
+#[test]
+fn a_redirect_to_login_or_a_403_is_an_auth_error() {
     let jar = jar_file("loggedout", JAR);
     let mut server = mockito::Server::new();
-    let _d = mock_dashboard(&mut server, "<html><body>Please log in</body></html>");
+    let _d = server
+        .mock("GET", LICENSES_PATH)
+        .with_status(303)
+        .with_header("location", "/login")
+        .create();
+    let _login = server
+        .mock("GET", "/login")
+        .with_body("Please log in")
+        .create();
     assert!(matches!(
         run(&server, &ctx(Some(&jar))).as_slice(),
         [Err(ConnectorError::Auth(_))]
@@ -122,6 +137,15 @@ fn page_without_a_product_table_or_a_403_is_an_auth_error() {
         run(&server, &ctx(Some(&jar))).as_slice(),
         [Err(ConnectorError::Auth(_))]
     ));
+}
+
+#[test]
+fn author_lines_split_into_names() {
+    assert_eq!(
+        authors("A One, B Two Jr., Ph.D., and C Three Foreword by D"),
+        ["A One", "B Two Jr., Ph.D.", "C Three"]
+    );
+    assert_eq!(authors("With chapters selected by E and F"), ["E", "F"]);
 }
 
 #[test]
@@ -167,23 +191,17 @@ fn declares_cookie_capture_for_its_own_secret() {
 
 fn run_html(tag: &str, html: &str) -> Vec<Result<FetchEvent, ConnectorError>> {
     let mut server = mockito::Server::new();
-    let _d = mock_dashboard(&mut server, html);
+    let _d = mock_list(&mut server, html);
     let jar = jar_file(tag, JAR);
     run(&server, &ctx(Some(&jar)))
-}
-
-fn table(rows: &str) -> String {
-    format!(r#"<table id="productTable"><tbody>{rows}</tbody></table>"#)
 }
 
 #[test]
 fn an_untitled_row_keeps_the_rest_but_withholds_the_marker() {
     let ev = run_html(
         "untitled",
-        &table(
-            r#"<tr class="license-row"><td class="product-title">A</td></tr>
+        r#"<tr class="license-row"><td class="product-title">A</td></tr>
                <tr class="license-row"><td class="product-title"></td></tr>"#,
-        ),
     );
     assert_eq!(ev.len(), 1);
     assert!(matches!(ev[0], Ok(FetchEvent::Item(_))));
@@ -193,10 +211,8 @@ fn an_untitled_row_keeps_the_rest_but_withholds_the_marker() {
 fn two_rows_with_the_same_identity_fail_closed() {
     let ev = run_html(
         "dup",
-        &table(
-            r#"<tr class="license-row"><td class="product-title">Same  Title</td></tr>
+        r#"<tr class="license-row"><td class="product-title">Same  Title</td></tr>
                <tr class="license-row"><td class="product-title">same title</td></tr>"#,
-        ),
     );
     assert!(matches!(ev.as_slice(), [Err(ConnectorError::Contract(_))]));
 }

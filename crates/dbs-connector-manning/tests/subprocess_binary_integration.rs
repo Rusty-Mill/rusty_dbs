@@ -38,10 +38,8 @@ fn a_full_run_against_a_mock_api_commits_books() {
         .mock("GET", mockito::Matcher::Any)
         .match_header("cookie", "sess=abc")
         .with_body(
-            r#"<table id="productTable"><tbody><tr class="license-row">
-               <td class="product-title">One</td>
-               <td><form class="download-form" name="downloadForm-one"></form></td>
-               </tr></tbody></table>"#,
+            r#"<tr class="license-row"><td><a href="/books/one"></a>
+               <div class="product-title">One</div></td></tr>"#,
         )
         .create();
     let jar = std::env::temp_dir().join(format!("dbs-manning-it-{}.txt", std::process::id()));
