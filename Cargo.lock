@@ -528,17 +528,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "dbs-connector-library"
-version = "0.1.0"
-dependencies = [
- "dbs-connector-support",
- "dbs-core",
- "jiff",
- "rusqlite",
- "serde_json",
-]
-
-[[package]]
 name = "dbs-connector-manning"
 version = "0.1.0"
 dependencies = [

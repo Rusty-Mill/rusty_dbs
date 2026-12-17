@@ -10,6 +10,12 @@ yet, so everything so far is under Unreleased.
 
 ## [Unreleased]
 
+### Removed
+
+- **`dbs-connector-library`** (the read-only reader of a Library SQLite database), replaced by the
+  `humble`, `packt`, `manning` and `ebook_csv` connectors. A source with `type = "library"` in
+  `dbs.toml` must be removed or switched to one of those; already-stored items stay.
+
 ### Added
 - **Settings page**: the sidebar's Advanced items (Connectors, API keys, Verify) now sit behind one Settings entry with a sub-nav, plus a new per-source panel that edits connector options, media flags and VPN in place (`PUT /api/sources/:name/settings`; `GET /api/sources` now returns each source's options). Reuses the Add source schema form.
 

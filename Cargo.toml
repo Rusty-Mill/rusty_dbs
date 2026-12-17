@@ -22,7 +22,6 @@ members = [
     "crates/dbs-connector-reddit",
     "crates/dbs-connector-skool",
     "crates/dbs-connector-youtube",
-    "crates/dbs-connector-library",
     "crates/dbs-connector-humble",
     "crates/dbs-connector-packt",
     "crates/dbs-connector-manning",
@@ -40,7 +39,6 @@ default-members = [
     "crates/dbs-connector-raindrop",
     "crates/dbs-connector-reddit",
     "crates/dbs-connector-youtube",
-    "crates/dbs-connector-library",
 ]
 
 [workspace.package]

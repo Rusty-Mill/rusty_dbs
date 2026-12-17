@@ -1,5 +1,5 @@
 //! `dbs books` command handlers: queries over the book items the ebook
-//! connectors (`humble`, `packt`, `manning`, `ebook_csv`, `library`) store.
+//! connectors (`humble`, `packt`, `manning`, `ebook_csv`) store.
 
 use dbs_books::{cross_source_duplicates, find_owned, Book};
 use dbs_connector_humble::bundles::{
