@@ -52,6 +52,6 @@ pub use python_launch::{
 };
 pub use spawn::spawn_retrying_busy;
 pub use step_fetch::{step_fetch, EventQueue, Step};
-pub use subprocess_main::run_connector_main;
+pub use subprocess_main::{run_connector_main, run_connector_main_with_single_hop_gets};
 pub use tiptap::tiptap_markdown;
 pub use watchdog::{run_with_watchdog, WatchdogError, WatchdogTimeout};

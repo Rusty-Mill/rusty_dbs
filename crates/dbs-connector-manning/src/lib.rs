@@ -30,7 +30,7 @@
 //! each with a title and stable slug.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use dbs_connector_support::{EnrichConfig, Enricher};
 use dbs_core::{
@@ -90,16 +90,18 @@ impl ManningConnector {
         self
     }
 
-    /// GET `path`, following redirects within the site and keeping the
+    fn endpoint(&self, path: &str) -> Result<reqwest::Url, ConnectorError> {
+        reqwest::Url::parse(&format!("{}{path}", self.base_url))
+            .map_err(|_| ConnectorError::Config("invalid Manning URL".to_string()))
+    }
+
+    /// GET `url`, following redirects within the site and keeping the
     /// cookies they set. Returns the final URL and body.
     fn get(
-        &self,
         http: &mut ManagedHttpClient,
         cookies: &mut BTreeMap<String, String>,
-        path: &str,
+        mut url: reqwest::Url,
     ) -> Result<(reqwest::Url, String), ConnectorError> {
-        let mut url = reqwest::Url::parse(&format!("{}{path}", self.base_url))
-            .map_err(|_| ConnectorError::Config("invalid Manning URL".to_string()))?;
         let origin = url.origin();
         for _ in 0..=MAX_REDIRECTS {
             let header = cookies
@@ -108,7 +110,7 @@ impl ManningConnector {
                 .collect::<Vec<_>>()
                 .join("; ");
             let response = http
-                .request(reqwest::Method::GET, url.as_str(), |b| {
+                .get_single_hop(url.as_str(), |b| {
                     b.header("Cookie", &header)
                         .header("User-Agent", UA)
                         .header("X-Requested-With", "XMLHttpRequest")
@@ -137,22 +139,21 @@ impl ManningConnector {
         Err(logged_out())
     }
 
-    fn licenses(&self, cookie: &str) -> Result<String, ConnectorError> {
-        // The host's client follows redirects itself and drops their cookies.
-        let client = reqwest::blocking::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(60))
-            .build()
-            .map_err(|e| ConnectorError::Config(format!("cannot build HTTP client: {e}")))?;
-        let mut http = ManagedHttpClient::new(client);
+    fn licenses(&self, ctx: &RunContext, cookie: &str) -> Result<String, ConnectorError> {
+        let mut http = ctx
+            .http
+            .as_ref()
+            .ok_or_else(|| ConnectorError::Config("Manning requires managed HTTP".into()))?
+            .borrow_mut();
         let mut cookies: BTreeMap<String, String> = cookie
             .split("; ")
             .filter_map(|pair| pair.split_once('='))
             .map(|(name, value)| (name.to_string(), value.to_string()))
             .collect();
-        self.get(&mut http, &mut cookies, DASHBOARD_PATH)?;
-        let (url, body) = self.get(&mut http, &mut cookies, LICENSES_PATH)?;
-        if !url.as_str().ends_with(LICENSES_PATH) {
+        Self::get(&mut http, &mut cookies, self.endpoint(DASHBOARD_PATH)?)?;
+        let endpoint = self.endpoint(LICENSES_PATH)?;
+        let (url, body) = Self::get(&mut http, &mut cookies, endpoint.clone())?;
+        if url != endpoint {
             return Err(logged_out());
         }
         Ok(body)
@@ -160,7 +161,7 @@ impl ManningConnector {
 
     fn collect_events(&self, ctx: &RunContext) -> Result<Vec<FetchEvent>, ConnectorError> {
         let cookie = session_cookie(ctx)?;
-        let (mut books, complete) = parse_licenses(&self.licenses(&cookie)?)?;
+        let (mut books, complete) = parse_licenses(&self.licenses(ctx, &cookie)?)?;
 
         let mut enricher = Enricher::new(&self.enrich, ctx);
         if let Some(e) = enricher.as_mut() {

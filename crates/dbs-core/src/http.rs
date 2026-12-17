@@ -94,6 +94,7 @@ impl std::error::Error for HttpError {}
 /// Resilient wrapper around a blocking [`reqwest::blocking::Client`].
 pub struct ManagedHttpClient {
     client: reqwest::blocking::Client,
+    single_hop: Option<reqwest::blocking::Client>,
     max_attempts: u32,
     rate_limit_per_min: Option<u32>,
     base_backoff: Duration,
@@ -122,6 +123,7 @@ impl ManagedHttpClient {
     ) -> Self {
         Self {
             client,
+            single_hop: None,
             max_attempts: 5,
             rate_limit_per_min: None,
             base_backoff: Duration::from_millis(500),
@@ -132,6 +134,35 @@ impl ManagedHttpClient {
             request_times: VecDeque::new(),
             jitter_state: 0x9E37_79B9,
         }
+    }
+
+    /// Enables single-hop GETs with the supplied host transport settings.
+    /// Ordinary requests retain their original redirect policy.
+    pub fn with_single_hop_gets(
+        mut self,
+        builder: reqwest::blocking::ClientBuilder,
+    ) -> Result<Self, reqwest::Error> {
+        self.single_hop = Some(
+            builder
+                .redirect(reqwest::redirect::Policy::none())
+                .build()?,
+        );
+        Ok(self)
+    }
+
+    /// Sends a GET without following redirects, sharing retry, throttle and
+    /// response size policy with ordinary requests. Requires `with_single_hop_gets`.
+    pub fn get_single_hop(
+        &mut self,
+        url: &str,
+        build: impl Fn(reqwest::blocking::RequestBuilder) -> reqwest::blocking::RequestBuilder,
+    ) -> Result<reqwest::blocking::Response, HttpError> {
+        let client = self.single_hop.clone().ok_or_else(|| {
+            HttpError::Exhausted(ConnectorError::Config(
+                "single-hop transport unavailable".into(),
+            ))
+        })?;
+        self.request_with(&client, reqwest::Method::GET, url, build)
     }
 
     pub fn max_attempts(mut self, n: u32) -> Self {
@@ -183,10 +214,20 @@ impl ManagedHttpClient {
         url: &str,
         build: impl Fn(reqwest::blocking::RequestBuilder) -> reqwest::blocking::RequestBuilder,
     ) -> Result<reqwest::blocking::Response, HttpError> {
+        self.request_with(&self.client.clone(), method, url, build)
+    }
+
+    fn request_with(
+        &mut self,
+        client: &reqwest::blocking::Client,
+        method: reqwest::Method,
+        url: &str,
+        build: impl Fn(reqwest::blocking::RequestBuilder) -> reqwest::blocking::RequestBuilder,
+    ) -> Result<reqwest::blocking::Response, HttpError> {
         let mut last_err: Option<ConnectorError> = None;
         for attempt in 1..=self.max_attempts {
             self.throttle();
-            let request = build(self.client.request(method.clone(), url));
+            let request = build(client.request(method.clone(), url));
             let response = match request.send() {
                 Ok(r) => r,
                 Err(e) => {

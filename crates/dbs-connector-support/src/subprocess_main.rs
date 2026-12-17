@@ -43,6 +43,17 @@ use dbs_core::{
 /// then either returns (no run was requested) or drives a real run and
 /// streams its result. See the module doc-comment.
 pub fn run_connector_main(connector: &mut dyn Connector) {
+    run_connector(connector, false);
+}
+
+/// Runs the same subprocess protocol as [`run_connector_main`], enabling
+/// [`ManagedHttpClient::get_single_hop`] when the connector requests managed
+/// HTTP. Ordinary GETs still follow redirects.
+pub fn run_connector_main_with_single_hop_gets(connector: &mut dyn Connector) {
+    run_connector(connector, true);
+}
+
+fn run_connector(connector: &mut dyn Connector, single_hop_gets: bool) {
     write_handshake(connector);
 
     let Some(wire_ctx) = read_wire_context() else {
@@ -54,7 +65,13 @@ pub fn run_connector_main(connector: &mut dyn Connector) {
         return;
     }
 
-    let ctx = build_run_context(connector, wire_ctx);
+    let ctx = match build_run_context(connector, wire_ctx, single_hop_gets) {
+        Ok(ctx) => ctx,
+        Err(e) => {
+            write_line(&WireLine::Done(error_outcome(&e)));
+            return;
+        }
+    };
     run_and_stream(connector, &ctx);
 }
 
@@ -105,15 +122,28 @@ fn read_wire_context() -> Option<WireRunContext> {
     }
 }
 
-fn build_run_context(connector: &dyn Connector, wire: WireRunContext) -> RunContext {
+fn build_run_context(
+    connector: &dyn Connector,
+    wire: WireRunContext,
+    single_hop_gets: bool,
+) -> Result<RunContext, ConnectorError> {
     let secrets = Secrets::new(wire.secrets, connector.secret_keys().to_vec());
-    let http = connector.wants_managed_http().then(|| {
-        RefCell::new(managed_http_client(
-            wire.http_timeout,
-            wire.http_rate_limit_per_min,
-        ))
-    });
-    RunContext {
+    let http = if connector.wants_managed_http() {
+        let managed = managed_http_client(wire.http_timeout, wire.http_rate_limit_per_min);
+        let managed = if single_hop_gets {
+            managed
+                .with_single_hop_gets(http_transport(wire.http_timeout))
+                .map_err(|e| {
+                    ConnectorError::Config(format!("cannot build single-hop transport: {e}"))
+                })?
+        } else {
+            managed
+        };
+        Some(RefCell::new(managed))
+    } else {
+        None
+    };
+    Ok(RunContext {
         source_id: wire.source_id,
         source_name: wire.source_name,
         cursor: wire.cursor,
@@ -129,7 +159,7 @@ fn build_run_context(connector: &dyn Connector, wire: WireRunContext) -> RunCont
         items_failed: 0,
         cancel: None,
         http,
-    }
+    })
 }
 
 /// A generous backstop, not a per-format tuned limit — large enough to
@@ -149,11 +179,7 @@ const MAX_RESPONSE_BYTES: u64 = 1024 * 1024 * 1024; // 1 GiB
 /// `#[serde(default)]` fallback — leaves `reqwest`'s own defaults in
 /// place (no timeout, no rate limit), matching pre-#209 behavior.
 fn managed_http_client(http_timeout: f64, http_rate_limit_per_min: u32) -> ManagedHttpClient {
-    let mut builder = reqwest::blocking::Client::builder();
-    if http_timeout > 0.0 {
-        builder = builder.timeout(std::time::Duration::from_secs_f64(http_timeout));
-    }
-    let client = builder
+    let client = http_transport(http_timeout)
         .build()
         .unwrap_or_else(|_| reqwest::blocking::Client::new());
     let managed = ManagedHttpClient::new(client).max_response_bytes(MAX_RESPONSE_BYTES);
@@ -161,6 +187,15 @@ fn managed_http_client(http_timeout: f64, http_rate_limit_per_min: u32) -> Manag
         managed.rate_limit_per_min(http_rate_limit_per_min)
     } else {
         managed
+    }
+}
+
+fn http_transport(timeout: f64) -> reqwest::blocking::ClientBuilder {
+    let builder = reqwest::blocking::Client::builder();
+    if timeout > 0.0 {
+        builder.timeout(std::time::Duration::from_secs_f64(timeout))
+    } else {
+        builder
     }
 }
 
@@ -272,7 +307,7 @@ mod tests {
         let mut wire = wire_ctx();
         wire.mode = "full".to_string();
         wire.limit = Some(7);
-        let ctx = build_run_context(&connector, wire);
+        let ctx = build_run_context(&connector, wire, false).unwrap();
         assert_eq!(ctx.mode, "full");
         assert_eq!(ctx.limit, Some(7));
         assert_eq!(ctx.source_name, "src");
@@ -304,8 +339,73 @@ mod tests {
         let mut wire = wire_ctx();
         wire.http_timeout = 5.0;
         wire.http_rate_limit_per_min = 3;
-        let ctx = build_run_context(&connector, wire);
+        let ctx = build_run_context(&connector, wire, false).unwrap();
         assert!(ctx.http.is_some());
+    }
+
+    #[test]
+    fn single_hop_requires_opt_in_and_ordinary_gets_follow_redirects_in_both_modes() {
+        let mut server = mockito::Server::new();
+        let redirect = server
+            .mock("GET", "/start")
+            .with_status(302)
+            .with_header("location", "/end")
+            .expect(3)
+            .create();
+        let end = server
+            .mock("GET", "/end")
+            .with_body("done")
+            .expect(2)
+            .create();
+        let start = format!("{}/start", server.url());
+        for enabled in [false, true] {
+            let ctx = build_run_context(&HttpWantingConnector, wire_ctx(), enabled).unwrap();
+            let mut http = ctx.http.unwrap().into_inner();
+            assert_eq!(http.get(&start).unwrap().text().unwrap(), "done");
+            let hop = http.get_single_hop(&start, |b| b);
+            if enabled {
+                assert_eq!(hop.unwrap().status(), reqwest::StatusCode::FOUND);
+            } else {
+                assert!(matches!(
+                    hop,
+                    Err(dbs_core::HttpError::Exhausted(ConnectorError::Config(_)))
+                ));
+            }
+        }
+        redirect.assert();
+        end.assert();
+    }
+
+    #[test]
+    fn single_hop_uses_the_wire_timeout() {
+        use std::sync::{mpsc, Mutex};
+        use std::time::Duration;
+
+        let mut server = mockito::Server::new();
+        let (release, wait) = mpsc::channel::<()>();
+        let wait = Mutex::new(wait);
+        let stalled = server
+            .mock("GET", "/stalled")
+            .with_chunked_body(move |writer| {
+                writer.write_all(b"partial")?;
+                // Hold the response open until the client times out; bound a regression.
+                let _ = wait.lock().unwrap().recv_timeout(Duration::from_secs(5));
+                Ok(())
+            })
+            .create();
+        let mut wire = wire_ctx();
+        wire.http_timeout = 0.5;
+        let ctx = build_run_context(&HttpWantingConnector, wire, true).unwrap();
+        let response = ctx
+            .http
+            .unwrap()
+            .into_inner()
+            .get_single_hop(&format!("{}/stalled", server.url()), |b| b)
+            .unwrap();
+        let error = response.text().unwrap_err();
+        drop(release);
+        assert!(error.is_timeout(), "{error:?}");
+        stalled.assert();
     }
 
     #[test]
@@ -317,7 +417,7 @@ mod tests {
         let mut wire = wire_ctx();
         wire.http_timeout = 0.0;
         wire.http_rate_limit_per_min = 0;
-        let ctx = build_run_context(&connector, wire);
+        let ctx = build_run_context(&connector, wire, false).unwrap();
         assert!(ctx.http.is_some());
     }
 
@@ -327,7 +427,7 @@ mod tests {
             opened: false,
             closed: false,
         };
-        let ctx = build_run_context(&connector, wire_ctx());
+        let ctx = build_run_context(&connector, wire_ctx(), false).unwrap();
         run_and_stream(&mut connector, &ctx);
         assert!(connector.opened);
         assert!(connector.closed);
@@ -352,7 +452,7 @@ mod tests {
     #[test]
     fn a_failing_open_never_calls_fetch() {
         let mut connector = FailingOpenConnector;
-        let ctx = build_run_context(&connector, wire_ctx());
+        let ctx = build_run_context(&connector, wire_ctx(), false).unwrap();
         // Panics (failing the test) if fetch() is ever reached.
         run_and_stream(&mut connector, &ctx);
     }

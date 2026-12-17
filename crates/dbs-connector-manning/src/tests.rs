@@ -43,10 +43,11 @@ fn ctx(jar: Option<&PathBuf>) -> RunContext {
         download_dir: None,
         items_failed: 0,
         cancel: None,
-        http: Some(RefCell::new(ManagedHttpClient::with_sleep(
-            reqwest::blocking::Client::new(),
-            |_| {},
-        ))),
+        http: Some(RefCell::new(
+            ManagedHttpClient::with_sleep(reqwest::blocking::Client::new(), |_| {})
+                .with_single_hop_gets(reqwest::blocking::Client::builder())
+                .unwrap(),
+        )),
     }
 }
 
@@ -118,14 +119,14 @@ fn a_fragment_without_rows_is_an_error_not_an_empty_library() {
 #[test]
 fn a_session_renewed_on_a_dashboard_redirect_is_used_for_the_list() {
     let mut server = mockito::Server::new();
-    let _stale = server
+    let stale = server
         .mock("GET", DASHBOARD_PATH)
         .match_header("cookie", "sess=abc")
         .with_status(303)
         .with_header("set-cookie", "JSESSIONID=new; Path=/; HttpOnly")
         .with_header("location", "/dashboard/index?renewed=1")
         .create();
-    let _renewed = server
+    let renewed = server
         .mock("GET", "/dashboard/index?renewed=1")
         .match_header("cookie", "JSESSIONID=new; sess=abc")
         .create();
@@ -135,7 +136,34 @@ fn a_session_renewed_on_a_dashboard_redirect_is_used_for_the_list() {
         .with_body(VALID_LICENSES)
         .create();
     let jar = jar_file("renew", JAR);
-    let ev = run(&server, &ctx(Some(&jar)));
+    let mut context = ctx(Some(&jar));
+    let sleeps = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let recorder = sleeps.clone();
+    let mut http = ManagedHttpClient::with_sleep(reqwest::blocking::Client::new(), move |_| {
+        recorder.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    })
+    .with_single_hop_gets(reqwest::blocking::Client::builder())
+    .unwrap()
+    .rate_limit_per_min(1);
+    // Seed the shared rate window through an ordinary, auto-following GET.
+    let _redirect = server
+        .mock("GET", "/start")
+        .with_status(302)
+        .with_header("location", "/ready")
+        .create();
+    let ready = server.mock("GET", "/ready").create();
+    assert!(http
+        .get(&format!("{}/start", server.url()))
+        .unwrap()
+        .status()
+        .is_success());
+    ready.assert();
+    context.http = Some(RefCell::new(http));
+    let ev = run(&server, &context);
+    std::fs::remove_file(jar).unwrap();
+    assert_eq!(sleeps.load(std::sync::atomic::Ordering::Relaxed), 3);
+    stale.assert();
+    renewed.assert();
     list.assert();
     assert_eq!(
         ev.iter()
@@ -143,6 +171,66 @@ fn a_session_renewed_on_a_dashboard_redirect_is_used_for_the_list() {
             .count(),
         2
     );
+}
+
+#[test]
+fn a_same_origin_list_with_the_expected_suffix_is_refused() {
+    let mut server = mockito::Server::new();
+    let _dashboard = mock_dashboard(&mut server);
+    let alias = format!("/archive{LICENSES_PATH}");
+    let _redirect = server
+        .mock("GET", LICENSES_PATH)
+        .with_status(302)
+        .with_header("location", &alias)
+        .create();
+    let wrong = server
+        .mock("GET", alias.as_str())
+        .with_body(VALID_LICENSES)
+        .create();
+    let jar = jar_file("suffix", JAR);
+    assert!(matches!(
+        run(&server, &ctx(Some(&jar))).as_slice(),
+        [Err(ConnectorError::Auth(_))]
+    ));
+    wrong.assert();
+    std::fs::remove_file(jar).unwrap();
+}
+
+#[test]
+fn declared_length_limit_applies_to_dashboard_redirect_target_and_list() {
+    for oversized in [DASHBOARD_PATH, "/renewed", LICENSES_PATH] {
+        let mut server = mockito::Server::new();
+        let mut mocks = Vec::new();
+        for path in [DASHBOARD_PATH, "/renewed", LICENSES_PATH] {
+            let mut response = server.mock("GET", path);
+            if path == DASHBOARD_PATH {
+                response = response
+                    .with_status(303)
+                    .with_header("location", "/renewed");
+            }
+            if path == oversized {
+                mocks.push(response.with_body("oversize").create());
+                break;
+            }
+            mocks.push(response.create());
+        }
+        let jar = jar_file("cap", JAR);
+        let mut context = ctx(Some(&jar));
+        let http = context
+            .http
+            .take()
+            .unwrap()
+            .into_inner()
+            .max_response_bytes(2);
+        context.http = Some(RefCell::new(http));
+        assert!(
+            matches!(run(&server, &context).as_slice(), [Err(ConnectorError::Transient(msg))] if msg.contains("Content-Length 8") && msg.contains("2-byte limit"))
+        );
+        for mock in mocks {
+            mock.assert();
+        }
+        std::fs::remove_file(jar).unwrap();
+    }
 }
 
 #[test]
