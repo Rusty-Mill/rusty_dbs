@@ -13,27 +13,24 @@
 //! or a shadow-DOM `<video>.src`, falling back to reconstructing the
 //! signed HLS URL from `__NEXT_DATA__`.
 //!
-//! **Acquisition (issue #188), catalog only.** `fetch()` shells out
-//! (via issue #99's `dbs_connector_support::python_launch`) to
-//! `scripts/acquire.py`, embedded into the binary via `include_str!`
-//! and staged to a temp file at run time — the same split
-//! `dbs-connector-reddit` (#187) established. That script's only job
-//! is driving a real Chromium page: it navigates wherever Rust tells
-//! it to and hands back each page's raw, undecoded `__NEXT_DATA__`
-//! blob; every parse below (community/course/lesson extraction,
-//! course-selector matching, the raw record → `BackupItem` mapping)
-//! is the exact same pure, already-tested Rust code, now reachable
-//! from a real run.
+//! **Acquisition (issue #188).** `fetch()` shells out (via issue #99's
+//! `dbs_connector_support::python_launch`) to `scripts/acquire.py`,
+//! embedded into the binary via `include_str!` and staged to a temp file at
+//! run time. That script only drives a real Chromium page and hands back
+//! `__NEXT_DATA__`; every parse is Rust.
 //!
-//! **Deliberately catalog-only** — no per-lesson page visits, no
-//! resource/video downloads, no `.meta.json` sidecar/resume, no
-//! GitHub-zip archiving of linked repos. The reference's course tree
-//! carries only titles/ids; `videoLink`/`videoId`/`resources` need a
-//! visit to each lesson's own page to populate, which this v1 doesn't
-//! do — every community backs up the way the reference's
-//! `no_download_communities` mode already works (index from the
-//! course tree, nothing more). Per-lesson enrichment and the download
-//! pipeline are a follow-up, out of scope here (see gap-analysis.md).
+//! **Lesson pages.** A course's tree carries little more than titles, so each
+//! lesson's own page is read for its video link, description and attachment
+//! list, [`LESSON_BATCH`] at a time with a checkpoint after each batch. The
+//! cursor records each fetched lesson's `updatedAt`; an unchanged lesson is
+//! not visited or emitted again. A lesson is only emitted from a page that
+//! holds a video, text or attachment: a lesson behind a paid tier answers
+//! with just its title, and neither that nor a failed page may replace a
+//! stored lesson with blanks. A course with none of its lessons fetched
+//! whose first [`PROBE`] pages are all empty is left for a later run.
+//!
+//! **No downloads** — videos, resource files, `.meta.json` sidecars and
+//! GitHub-zip archiving from the reference are not ported.
 //!
 //! Everything that's genuinely pure — no browser, no HTTP — is
 //! ported and tested here: extracting a community's display name,
@@ -69,7 +66,6 @@ pub struct SkoolConfig {
     /// Communities to catalog only (metadata, no downloads).
     pub no_download_communities: Vec<String>,
     pub include_kinds: Vec<String>,
-    pub checkpoint_every: u32,
     pub headless: bool,
     pub download_videos: bool,
     /// Cap the downloaded variant's height. 0 = best available.
@@ -103,7 +99,6 @@ impl Default for SkoolConfig {
                 "course".to_string(),
                 "lesson".to_string(),
             ],
-            checkpoint_every: 200,
             headless: true,
             download_videos: true,
             video_quality: 1080,
@@ -357,11 +352,6 @@ fn lesson_fields(node: &Value) -> Value {
 /// (`props.lesson`, `props.course.course`, neither id-checked), then
 /// finally the whole document.
 ///
-/// Unreachable from `fetch()` in this catalog-only v1 (#188) — it
-/// exists for a future per-lesson-page-visit enrichment step, which
-/// is the only caller that would ever need to locate a single lesson
-/// node within a *lesson page's* `__NEXT_DATA__`. Kept alive by tests.
-#[allow(dead_code)]
 fn find_lesson_node(next_data: &Value, lesson_id: &str) -> Option<Value> {
     if lesson_id.is_empty() {
         return None;
@@ -1125,7 +1115,7 @@ impl Connector for SkoolConnector {
                     "type": "array",
                     "items": {"type": "string"},
                     "default": [],
-                    "description": "Communities to catalog only, by title or slug. Every community is catalog-only for now: lesson videos and resource files are not downloaded yet."
+                    "description": "Communities whose lesson pages are not read, by title or slug: their lessons carry only what the course page lists. Videos and resource files are never downloaded yet."
                 }
             }
         })
@@ -1270,7 +1260,6 @@ impl Connector for SkoolConnector {
                 &mut out,
                 &mut live_by_group,
                 &mut seen,
-                self.config.checkpoint_every,
                 &self.config.include_kinds,
                 &serde_json::json!({
                     "_kind": "community",
@@ -1335,6 +1324,9 @@ impl Connector for SkoolConnector {
         };
 
         let mut returned_pairs: HashSet<(String, String)> = HashSet::new();
+        let done = fetched_lessons(ctx.cursor.as_ref());
+        let mut pending: VecDeque<PendingLesson> = VecDeque::new();
+        let mut open_courses: HashSet<CourseKey> = HashSet::new();
         for entry in &courses_result {
             let (Some(slug), Some(course_slug)) = (
                 entry.get("slug").and_then(Value::as_str),
@@ -1360,7 +1352,6 @@ impl Connector for SkoolConnector {
                 &mut out,
                 &mut live_by_group,
                 &mut seen,
-                self.config.checkpoint_every,
                 &self.config.include_kinds,
                 &serde_json::json!({
                     "_kind": "course",
@@ -1376,6 +1367,15 @@ impl Connector for SkoolConnector {
                 &group_name_str,
             );
 
+            let locked = course_record
+                .get("hasAccess")
+                .is_some_and(|v| v.as_bool() == Some(false) || v.as_i64() == Some(0));
+            let catalog_only = self
+                .config
+                .no_download_communities
+                .iter()
+                .any(|c| slug_from_community(c) == slug);
+            let course_key: CourseKey = (slug.to_string(), course_slug.to_string());
             for mut lesson in parse_lessons(&next_data) {
                 if let Value::Object(map) = &mut lesson {
                     map.insert("_kind".to_string(), Value::String("lesson".to_string()));
@@ -1388,15 +1388,37 @@ impl Connector for SkoolConnector {
                         Value::String(course_name.clone()),
                     );
                 }
-                emit_and_track(
-                    &mut out,
-                    &mut live_by_group,
-                    &mut seen,
-                    self.config.checkpoint_every,
-                    &self.config.include_kinds,
-                    &lesson,
-                    &group_name_str,
-                );
+                if catalog_only {
+                    emit_and_track(
+                        &mut out,
+                        &mut live_by_group,
+                        &mut seen,
+                        &self.config.include_kinds,
+                        &lesson,
+                        &group_name_str,
+                    );
+                    continue;
+                }
+                let Some(id) = lesson.get("lessonId").and_then(value_to_id_string) else {
+                    continue;
+                };
+                live_by_group
+                    .entry(group_name_str.clone())
+                    .or_default()
+                    .insert(id.clone());
+                if done.contains_key(&id) {
+                    open_courses.insert(course_key.clone());
+                }
+                let updated = lesson.get("updatedAt").filter(|v| !v.is_null());
+                let unchanged = updated.is_some() && updated == done.get(&id);
+                if !locked && !unchanged {
+                    pending.push_back(PendingLesson {
+                        id,
+                        slug: slug.to_string(),
+                        course_slug: course_slug.to_string(),
+                        record: lesson,
+                    });
+                }
             }
         }
         for pair in &course_pairs {
@@ -1407,13 +1429,7 @@ impl Connector for SkoolConnector {
             }
         }
 
-        out.push(Ok(FetchEvent::Checkpoint(Checkpoint {
-            cursor: Cursor {
-                value: serde_json::json!({"items_seen": seen}),
-            },
-            note: "final".to_string(),
-        })));
-
+        let mut markers = Vec::new();
         let mut groups: Vec<&String> = live_by_group.keys().collect();
         groups.sort();
         let mut incomplete: Vec<&str> = Vec::new();
@@ -1421,10 +1437,10 @@ impl Connector for SkoolConnector {
             let complete = community_complete.get(group).copied().unwrap_or(false);
             let skipped = skipped_courses.get(group).copied().unwrap_or(0);
             if complete && skipped == 0 {
-                out.push(Ok(FetchEvent::ReconcileMarker(ReconcileMarker {
+                markers.push(FetchEvent::ReconcileMarker(ReconcileMarker {
                     live_ids: live_by_group[group].clone(),
                     scope: format!("tag:{group}"),
-                })));
+                }));
             } else {
                 incomplete.push(group.as_str());
             }
@@ -1437,7 +1453,229 @@ impl Connector for SkoolConnector {
             );
         }
 
-        Box::new(out.into_iter())
+        let headless = self.config.headless;
+        let lessons = LessonStream {
+            fetch: Box::new(move |payload| acquire("lessons", &session_dir, headless, payload)),
+            emit: self.config.include_kinds.is_empty()
+                || self.config.include_kinds.iter().any(|k| k == "lesson"),
+            pending,
+            done,
+            open_courses,
+            markers,
+            ready: VecDeque::new(),
+            attempted: 0,
+            failed: 0,
+            finished: false,
+        };
+        Box::new(out.into_iter().chain(lessons))
+    }
+}
+
+/// How many lesson pages one browser session reads before the results are
+/// emitted and checkpointed.
+const LESSON_BATCH: usize = 50;
+
+/// Pages read from a course not yet known to show its content.
+const PROBE: usize = 10;
+
+/// `(community slug, course slug)`.
+type CourseKey = (String, String);
+
+struct PendingLesson {
+    id: String,
+    slug: String,
+    course_slug: String,
+    /// The course tree's record, completed from the lesson's page.
+    record: Value,
+}
+
+/// `lesson id -> updatedAt` of the lessons already read, from the cursor.
+fn fetched_lessons(cursor: Option<&Cursor>) -> serde_json::Map<String, Value> {
+    cursor
+        .and_then(|c| c.value.get("lessons"))
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// Whether a lesson's page shows anything beyond its title.
+fn has_content(record: &Value) -> bool {
+    ["videoId", "videoLink", "desc", "resources"]
+        .iter()
+        .any(|k| match record.get(*k) {
+            Some(Value::String(s)) => !s.is_empty(),
+            Some(Value::Array(a)) => !a.is_empty(),
+            Some(v) => !v.is_null(),
+            None => false,
+        })
+}
+
+/// The lesson's record with what its own page says, or `None` if the page
+/// does not hold that lesson.
+fn enrich_lesson(record: &Value, page: &Value, id: &str) -> Option<Value> {
+    let node = find_lesson_node(page, id)
+        .filter(|n| n.get("id").and_then(value_to_id_string).as_deref() == Some(id))?;
+    let mut record = record.as_object()?.clone();
+    let Value::Object(mut fields) = lesson_fields(&node) else {
+        return None;
+    };
+    if fields.get("desc").is_none_or(|d| d.is_null() || d == "") {
+        fields.remove("desc");
+    }
+    let has_video = ["videoId", "videoLink"]
+        .iter()
+        .any(|k| fields.get(*k).is_some_and(|v| !v.is_null()));
+    record.extend(fields);
+    record.insert("hasVideo".to_string(), Value::Bool(has_video));
+    Some(Value::Object(record))
+}
+
+type LessonFetch<'a> = Box<dyn FnMut(&Value) -> Result<Value, ConnectorError> + 'a>;
+
+/// Reads the pending lesson pages batch by batch, as the events are consumed.
+struct LessonStream<'a> {
+    fetch: LessonFetch<'a>,
+    emit: bool,
+    pending: VecDeque<PendingLesson>,
+    done: serde_json::Map<String, Value>,
+    /// Courses known to show their lessons' content.
+    open_courses: HashSet<CourseKey>,
+    /// Held back until every batch has been read.
+    markers: Vec<FetchEvent>,
+    ready: VecDeque<Result<FetchEvent, ConnectorError>>,
+    attempted: usize,
+    failed: usize,
+    finished: bool,
+}
+
+impl LessonStream<'_> {
+    fn checkpoint(&mut self) {
+        let note = format!("{} lesson pages left", self.pending.len());
+        self.ready.push_back(Ok(FetchEvent::Checkpoint(Checkpoint {
+            cursor: Cursor {
+                value: serde_json::json!({"lessons": self.done}),
+            },
+            note,
+        })));
+    }
+
+    fn fail(&mut self, message: String) {
+        self.ready
+            .push_back(Err(ConnectorError::Transient(message)));
+        self.finished = true;
+    }
+
+    fn read_batch(&mut self) {
+        // One course per batch, and only a probe of one not yet known to be open.
+        let Some(first) = self.pending.front() else {
+            return;
+        };
+        let course: CourseKey = (first.slug.clone(), first.course_slug.clone());
+        let limit = if self.open_courses.contains(&course) {
+            LESSON_BATCH
+        } else {
+            PROBE
+        };
+        let size = self
+            .pending
+            .iter()
+            .take(limit)
+            .take_while(|l| l.slug == course.0 && l.course_slug == course.1)
+            .count();
+        let batch: Vec<PendingLesson> = self.pending.drain(..size).collect();
+        let payload = Value::Array(
+            batch
+                .iter()
+                .map(|l| serde_json::json!([l.slug, l.course_slug, l.id]))
+                .collect(),
+        );
+        let result = match (self.fetch)(&payload) {
+            Ok(r) => r,
+            Err(e) => {
+                self.ready.push_back(Err(e));
+                self.finished = true;
+                return;
+            }
+        };
+        let pages: HashMap<&str, &Value> = result
+            .get("lessons")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|p| Some((p.get("id")?.as_str()?, p.get("next_data")?)))
+            .collect();
+        let mut read = 0;
+        let mut empty = 0;
+        for lesson in &batch {
+            self.attempted += 1;
+            let item = pages
+                .get(lesson.id.as_str())
+                .and_then(|page| enrich_lesson(&lesson.record, page, &lesson.id))
+                .and_then(|record| Some((to_item(&record)?, record)));
+            let Some((item, record)) = item else {
+                self.failed += 1;
+                continue;
+            };
+            read += 1;
+            if !has_content(&record) {
+                empty += 1;
+                continue;
+            }
+            self.open_courses.insert(course.clone());
+            let updated = record.get("updatedAt").cloned().unwrap_or(Value::Null);
+            self.done.insert(lesson.id.clone(), updated);
+            if self.emit {
+                self.ready.push_back(Ok(FetchEvent::Item(item)));
+            }
+        }
+        // Throttling or a layout change: stop rather than visit thousands more.
+        if read == 0 && batch.len() >= 5 {
+            self.fail(format!(
+                "skool: none of {} lesson pages could be read — stopped; run again later",
+                batch.len()
+            ));
+            return;
+        }
+        if empty >= PROBE && !self.open_courses.contains(&course) {
+            let before = self.pending.len();
+            self.pending
+                .retain(|l| l.slug != course.0 || l.course_slug != course.1);
+            eprintln!(
+                "skool: {}/{} shows no lesson content (no access?) — {} more lessons left alone",
+                course.0,
+                course.1,
+                before - self.pending.len()
+            );
+        }
+        self.checkpoint();
+    }
+
+    fn finish(&mut self) {
+        self.checkpoint();
+        if self.failed * 20 > self.attempted {
+            self.fail(format!(
+                "skool: {} of {} lesson pages could not be read; run again to retry them",
+                self.failed, self.attempted
+            ));
+            return;
+        }
+        self.ready.extend(self.markers.drain(..).map(Ok));
+        self.finished = true;
+    }
+}
+
+impl Iterator for LessonStream<'_> {
+    type Item = Result<FetchEvent, ConnectorError>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        while self.ready.is_empty() && !self.finished {
+            if self.pending.is_empty() {
+                self.finish();
+            } else {
+                self.read_batch();
+            }
+        }
+        self.ready.pop_front()
     }
 }
 
@@ -1445,7 +1683,6 @@ fn emit_and_track(
     out: &mut Vec<Result<FetchEvent, ConnectorError>>,
     live_by_group: &mut HashMap<String, HashSet<String>>,
     seen: &mut u32,
-    checkpoint_every: u32,
     include_kinds: &[String],
     raw: &Value,
     group: &str,
@@ -1462,14 +1699,6 @@ fn emit_and_track(
     }
     out.push(Ok(FetchEvent::Item(item)));
     *seen += 1;
-    if checkpoint_every > 0 && seen.is_multiple_of(checkpoint_every) {
-        out.push(Ok(FetchEvent::Checkpoint(Checkpoint {
-            cursor: Cursor {
-                value: serde_json::json!({"items_seen": seen}),
-            },
-            note: format!("after {seen} items"),
-        })));
-    }
 }
 
 #[cfg(test)]
@@ -2153,7 +2382,6 @@ mod tests {
             &mut out,
             &mut live_by_group,
             &mut seen,
-            200,
             &["lesson".to_string()], // excludes "course"
             &serde_json::json!({"_kind": "course", "courseName": "x"}),
             "chase-ai",
@@ -2163,27 +2391,159 @@ mod tests {
         assert!(live_by_group["chase-ai"].contains("course:x"));
     }
 
-    #[test]
-    fn emit_and_track_checkpoints_every_n_yielded_items() {
-        let mut out = Vec::new();
-        let mut live_by_group = HashMap::new();
-        let mut seen = 0u32;
-        for i in 0..4 {
-            emit_and_track(
-                &mut out,
-                &mut live_by_group,
-                &mut seen,
-                2,
-                &[],
-                &serde_json::json!({"_kind": "lesson", "lessonId": i.to_string()}),
-                "chase-ai",
-            );
+    fn lesson_page(id: &str) -> Value {
+        serde_json::json!({"id": id, "next_data": {"props": {"pageProps": {"course": {"children": [
+            {"course": {"id": id, "metadata": {"videoLink": format!("https://v/{id}"), "desc": "hi"}}}
+        ]}}}}})
+    }
+
+    fn pending(id: &str, updated: &str) -> PendingLesson {
+        PendingLesson {
+            id: id.to_string(),
+            slug: "c".to_string(),
+            course_slug: "k".to_string(),
+            record: serde_json::json!({"_kind": "lesson", "lessonId": id, "title": id,
+                "updatedAt": updated}),
         }
-        assert_eq!(seen, 4);
-        let checkpoints = out
+    }
+
+    fn stream<'a>(lessons: Vec<PendingLesson>, fetch: LessonFetch<'a>) -> LessonStream<'a> {
+        LessonStream {
+            fetch,
+            emit: true,
+            pending: lessons.into(),
+            done: serde_json::Map::new(),
+            open_courses: HashSet::new(),
+            markers: vec![FetchEvent::ReconcileMarker(ReconcileMarker {
+                live_ids: HashSet::new(),
+                scope: "tag:g".to_string(),
+            })],
+            ready: VecDeque::new(),
+            attempted: 0,
+            failed: 0,
+            finished: false,
+        }
+    }
+
+    fn answer(payload: &Value, missing: &[&str]) -> Result<Value, ConnectorError> {
+        let pages: Vec<Value> = payload
+            .as_array()
+            .unwrap()
             .iter()
-            .filter(|e| matches!(e, Ok(FetchEvent::Checkpoint(_))))
-            .count();
-        assert_eq!(checkpoints, 2);
+            .filter_map(|t| t[2].as_str())
+            .filter(|id| !missing.contains(id))
+            .map(lesson_page)
+            .collect();
+        Ok(serde_json::json!({"ok": true, "lessons": pages}))
+    }
+
+    fn items(events: &[Result<FetchEvent, ConnectorError>]) -> Vec<&BackupItem> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                Ok(FetchEvent::Item(i)) => Some(i),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn lessons_are_read_in_batches_with_a_checkpoint_after_each() {
+        let lessons = (0..LESSON_BATCH + 1)
+            .map(|i| pending(&format!("l{i}"), "2026-01-01"))
+            .collect();
+        let events: Vec<_> = stream(lessons, Box::new(|p| answer(p, &[]))).collect();
+        assert_eq!(items(&events).len(), LESSON_BATCH + 1);
+        assert_eq!(items(&events)[0].raw["videoLink"], "https://v/l0");
+        assert_eq!(items(&events)[0].raw["hasVideo"], true);
+        assert!(items(&events)[0].body.is_some());
+        let first_checkpoint = events
+            .iter()
+            .position(|e| matches!(e, Ok(FetchEvent::Checkpoint(_))))
+            .unwrap();
+        assert_eq!(first_checkpoint, PROBE);
+        assert!(matches!(
+            events.last(),
+            Some(Ok(FetchEvent::ReconcileMarker(_)))
+        ));
+    }
+
+    #[test]
+    fn a_page_that_cannot_be_read_emits_nothing_and_is_not_remembered() {
+        let lessons = (0..40).map(|i| pending(&format!("l{i}"), "u")).collect();
+        let events: Vec<_> = stream(lessons, Box::new(|p| answer(p, &["l3"]))).collect();
+        assert_eq!(items(&events).len(), 39);
+        let Some(Ok(FetchEvent::Checkpoint(last))) = events
+            .iter()
+            .rfind(|e| matches!(e, Ok(FetchEvent::Checkpoint(_))))
+        else {
+            panic!("no checkpoint");
+        };
+        let done = fetched_lessons(Some(&last.cursor));
+        assert!(done.contains_key("l4") && !done.contains_key("l3"));
+    }
+
+    #[test]
+    fn a_batch_with_no_readable_page_stops_the_run() {
+        let mut calls = 0;
+        let lessons = (0..LESSON_BATCH * 3)
+            .map(|i| pending(&format!("l{i}"), "u"))
+            .collect();
+        let events: Vec<_> = stream(
+            lessons,
+            Box::new(|_| {
+                calls += 1;
+                Ok(serde_json::json!({"ok": true, "lessons": []}))
+            }),
+        )
+        .collect();
+        assert!(matches!(
+            events.as_slice(),
+            [Err(ConnectorError::Transient(_))]
+        ));
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn a_page_holding_a_different_lesson_is_not_used() {
+        let page = lesson_page("other");
+        assert!(enrich_lesson(&pending("mine", "u").record, &page["next_data"], "mine").is_none());
+    }
+
+    #[test]
+    fn a_course_showing_only_titles_is_probed_then_left_alone() {
+        let mut visited = 0;
+        let mut lessons: Vec<_> = (0..40).map(|i| pending(&format!("l{i}"), "u")).collect();
+        let mut open = pending("x", "u");
+        open.course_slug = "open".to_string();
+        lessons.push(open);
+        let events: Vec<_> = stream(
+            lessons,
+            Box::new(|payload: &Value| {
+                let asked = payload.as_array().unwrap();
+                visited += asked.len();
+                let pages: Vec<Value> = asked
+                    .iter()
+                    .map(|t| {
+                        let id = t[2].as_str().unwrap();
+                        let mut page = lesson_page(id);
+                        if t[1] != "open" {
+                            page["next_data"]["props"]["pageProps"]["course"]["children"][0]
+                                ["course"]["metadata"] = serde_json::json!({"title": id});
+                        }
+                        page
+                    })
+                    .collect();
+                Ok(serde_json::json!({"lessons": pages}))
+            }),
+        )
+        .collect();
+        assert_eq!(visited, PROBE + 1);
+        assert_eq!(items(&events).len(), 1);
+        assert_eq!(items(&events)[0].external_id(), "x");
+        assert!(matches!(
+            events.last(),
+            Some(Ok(FetchEvent::ReconcileMarker(_)))
+        ));
     }
 }
