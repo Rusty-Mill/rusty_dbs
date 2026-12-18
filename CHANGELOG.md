@@ -20,6 +20,7 @@ yet, so everything so far is under Unreleased.
   then.
 
 ### Added
+- **Skool lesson details**: each new or changed lesson's page is read for its video link, description and attachment list, saved in batches, and skipped on later runs. A lesson whose page cannot be read, or shows only its title (no access), is left as it was. Videos and files are still not downloaded.
 - **Settings page**: the sidebar's Advanced items (Connectors, API keys, Verify) now sit behind one Settings entry with a sub-nav, plus a new per-source panel that edits connector options, media flags and VPN in place (`PUT /api/sources/:name/settings`; `GET /api/sources` now returns each source's options). Reuses the Add source schema form.
 
 ### Fixed

@@ -10,16 +10,10 @@ to the pages Rust tells it to, and hands back each page's raw,
 undecoded `__NEXT_DATA__` blob for Rust to parse with the exact same
 functions its fixture-data tests already exercise.
 
-**Catalog only** (issue #188's scope): no per-lesson page visits, no
-resource/video downloads, no `.meta.json` resume tracking, no GitHub
-zip archiving. The reference itself has a "catalog only, no downloads"
-mode for access-gated communities (`no_download_communities`) — this
-script effectively runs every community in that mode. A lesson's
-`videoLink`/`videoId`/`resources` are only populated when Skool's
-course-tree payload happens to include them; enrichment from each
-lesson's own page is a v2, tracked separately.
+No resource or video downloads: a lesson's page is read for its video link,
+description and attachment list only.
 
-Two modes, chosen by argv (both share the same login-verified page
+Three modes, chosen by argv (all share the same login-verified page
 loader):
 
   acquire.py communities <session_dir> <headless> <slugs_json>
@@ -41,7 +35,14 @@ loader):
     `{"ok": true, "courses": [{"slug": ..., "course_slug": ..., "next_data": ...}, ...]}`
     — again, a pair whose page fails to load is simply omitted.
 
-Both modes fail the whole call — `{"ok": false, "kind": ..., "message": ...}`
+  acquire.py lessons <session_dir> <headless> <triples_json>
+    triples_json: a JSON list of `[slug, course_slug, lesson_id]`. Visits each
+    lesson's own page and returns
+    `{"ok": true, "lessons": [{"id": ..., "next_data": ...}, ...]}`, with
+    `next_data` cut down to `props.pageProps.course` / `.lesson`. A page that
+    fails to load is omitted.
+
+Every mode fails the whole call — `{"ok": false, "kind": ..., "message": ...}`
 — only for a session-wide problem: Playwright missing, or the session
 not logged in (a redirect to `/login` on ANY page, exactly like the
 reference's `_require_login`, which aborts the whole `_acquire` rather
@@ -171,9 +172,21 @@ def _run_courses_mode(page: Any, pairs: list[list[str]]) -> dict[str, Any]:
     return {"ok": True, "courses": courses}
 
 
+def _run_lessons_mode(page: Any, triples: list[list[str]]) -> dict[str, Any]:
+    lessons = []
+    for slug, course_slug, lesson_id in triples:
+        data = _load_next_data(page, f"{_BASE}/{slug}/classroom/{course_slug}?md={lesson_id}")
+        if data is not None:
+            props = (data.get("props") or {}).get("pageProps") or {}
+            kept = {k: props[k] for k in ("course", "lesson") if k in props}
+            lessons.append({"id": lesson_id, "next_data": {"props": {"pageProps": kept}}})
+        time.sleep(1)  # thousands of pages: do not hammer the site
+    return {"ok": True, "lessons": lessons}
+
+
 def main() -> None:
     if len(sys.argv) != 5:
-        _fail("config", "usage: acquire.py <communities|courses> <session_dir> <headless> <payload_json>")
+        _fail("config", "usage: acquire.py <communities|courses|lessons> <session_dir> <headless> <payload_json>")
 
     mode = sys.argv[1]
     # Chromium given a Windows `\\?\` verbatim path silently fails to
@@ -181,7 +194,7 @@ def main() -> None:
     session_dir = Path(sys.argv[2].removeprefix("\\\\?\\"))
     headless = sys.argv[3].strip().lower() == "true"
     payload = json.loads(sys.argv[4])
-    if mode not in ("communities", "courses"):
+    if mode not in ("communities", "courses", "lessons"):
         _fail("config", f"unknown acquisition mode: {mode!r}")
 
     try:
@@ -201,8 +214,10 @@ def main() -> None:
                 page = context.new_page()
                 if mode == "communities":
                     result = _run_communities_mode(page, payload)
-                else:
+                elif mode == "courses":
                     result = _run_courses_mode(page, payload)
+                else:
+                    result = _run_lessons_mode(page, payload)
             finally:
                 context.close()
     except SystemExit:
