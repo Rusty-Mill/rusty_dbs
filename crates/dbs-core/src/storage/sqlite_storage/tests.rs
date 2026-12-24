@@ -460,6 +460,64 @@ fn upsert_items_stores_local_file_media_when_store_media_is_set() {
 }
 
 #[test]
+fn unchanged_items_gain_media_bytes_once_store_media_is_turned_on() {
+    let mut storage = open();
+    let source = storage.upsert_source("a", "t", "p", "{}", 1).unwrap();
+    let run_id = storage
+        .begin_run(source.id, "p", "incremental", None)
+        .unwrap();
+    let dir = std::env::temp_dir().join(format!(
+        "rusty_dbs_sqlite_storage_media_test_{}_{}",
+        std::process::id(),
+        line!()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file_path = dir.join("video.mp4");
+    std::fs::write(&file_path, b"fake-video-bytes").unwrap();
+
+    let with_media = |url: &str| {
+        let mut item = prepared("e1", "h1");
+        item.media = vec![serde_json::to_value(MediaRef {
+            url: url.to_string(),
+            kind: "video".to_string(),
+            filename: None,
+            mime: None,
+            data: None,
+        })
+        .unwrap()];
+        item
+    };
+    let remote = with_media("https://example.com/watch");
+    let local = with_media(&file_path.to_string_lossy());
+    let row = |s: &SqliteStorage| -> (String, bool) {
+        s.conn
+            .query_row("SELECT url, data IS NOT NULL FROM media", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap()
+    };
+
+    storage
+        .upsert_items(source.id, run_id, std::slice::from_ref(&remote), false, 0)
+        .unwrap();
+    let result = storage
+        .upsert_items(source.id, run_id, std::slice::from_ref(&local), true, 0)
+        .unwrap();
+    assert_eq!((result.unchanged, result.revisions), (1, 0));
+    assert_eq!(
+        row(&storage),
+        (file_path.to_string_lossy().into_owned(), true)
+    );
+
+    // A later failed download (remote URL again) must not drop the bytes.
+    storage
+        .upsert_items(source.id, run_id, &[remote], true, 0)
+        .unwrap();
+    assert!(row(&storage).1);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn upsert_items_skips_media_bytes_without_store_media() {
     let mut storage = open();
     let source = storage.upsert_source("a", "t", "p", "{}", 1).unwrap();
