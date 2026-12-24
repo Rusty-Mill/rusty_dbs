@@ -416,3 +416,97 @@ fn export_profiles_with_no_sources_says_so() {
 
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn export_changed_since_last_emits_only_changes_and_tombstones() {
+    let dir = temp_dir("incremental");
+    let config_path = write_config(&dir, "[sources.a]\ntype = \"raindrop\"\nenabled = true\n");
+    seed_items(
+        &dir,
+        "a",
+        &[prepared("1", "One", "b"), prepared("2", "Two", "b")],
+    );
+    let args = [
+        "export",
+        "--out",
+        "inc.ndjson",
+        "--format",
+        "ndjson",
+        "--changed-since-last",
+    ];
+
+    let first = run(&dir, &config_path, &args);
+    assert_eq!(first.status.code(), Some(0), "{first:?}");
+    let full = std::fs::read_to_string(dir.join("inc.ndjson")).unwrap();
+    assert_eq!(full.lines().count(), 2, "first run is a full export");
+
+    let mut gone = prepared("1", "One", "b");
+    gone.deleted = true;
+    seed_items(&dir, "a", &[gone]);
+    let second = run(&dir, &config_path, &args);
+    assert_eq!(second.status.code(), Some(0), "{second:?}");
+    let delta = std::fs::read_to_string(dir.join("inc.ndjson")).unwrap();
+    let rows: Vec<serde_json::Value> = delta
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    // The cursor trails run start by an overlap window, so unchanged rows
+    // may be re-sent; the tombstone must be there.
+    let tomb: Vec<_> = rows.iter().filter(|r| r["deleted"] == true).collect();
+    assert_eq!(tomb.len(), 1, "{delta}");
+    assert_eq!(tomb[0]["external_id"], "1");
+
+    // An old cursor excludes rows changed before it.
+    std::fs::write(
+        dir.join("export-cursors.json"),
+        format!(
+            "{{\"{}\": \"2999-01-01T00:00:00Z\"}}",
+            dir.join("inc.ndjson").canonicalize().unwrap().display()
+        ),
+    )
+    .unwrap();
+    let third = run(&dir, &config_path, &args);
+    assert_eq!(third.status.code(), Some(0), "{third:?}");
+    assert_eq!(std::fs::read_to_string(dir.join("inc.ndjson")).unwrap(), "");
+
+    let snap = run(
+        &dir,
+        &config_path,
+        &[
+            "export",
+            "--out",
+            "x.opml",
+            "--format",
+            "opml",
+            "--changed-since-last",
+        ],
+    );
+    assert_ne!(
+        snap.status.code(),
+        Some(0),
+        "snapshot formats reject the flag"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn export_new_link_formats_write_the_seeded_url() {
+    let dir = temp_dir("linkformats");
+    let config_path = write_config(&dir, "[sources.a]\ntype = \"raindrop\"\nenabled = true\n");
+    seed_items(&dir, "a", &[prepared("1", "One", "b")]);
+    for (fmt, file) in [
+        ("html", "o.html"),
+        ("bookmarks", "b.html"),
+        ("opml", "o.opml"),
+    ] {
+        let out = run(
+            &dir,
+            &config_path,
+            &["export", "--out", file, "--format", fmt],
+        );
+        assert_eq!(out.status.code(), Some(0), "{fmt}: {out:?}");
+        let text = std::fs::read_to_string(dir.join(file)).unwrap();
+        assert!(text.contains("https://example.com/1"), "{fmt}: {text}");
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}

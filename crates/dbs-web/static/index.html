@@ -176,12 +176,18 @@
             </div>
             <span id="browse-source-chips" class="chip-group" aria-label="Filter by source"></span>
             <button type="button" class="chip" id="browse-deleted" aria-pressed="false">Include deleted</button>
+            <button type="button" class="chip" id="browse-gone" aria-pressed="false" title="Only items that vanished upstream">Deleted upstream</button>
           </div>
           <div class="filter-bar secondary">
             <label class="inline">Type <input id="browse-type" placeholder="comma,separated" size="14" /></label>
             <label class="inline">Since <input id="browse-since" type="date" /></label>
             <label class="inline">Until <input id="browse-until" type="date" /></label>
             <button type="submit" class="btn small">Apply</button>
+            <span class="saved-bar">
+              <select id="saved-searches" aria-label="Saved searches"></select>
+              <button type="button" class="btn small" id="saved-save">Save view</button>
+              <button type="button" class="btn small" id="saved-delete" disabled>Delete</button>
+            </span>
           </div>
         </form>
 
@@ -538,5 +544,6 @@
 <div id="toast" class="toast hidden"></div>
 
 <script src="/static/app.js?v={{v}}"></script>
+<script src="/static/library.js?v={{v}}"></script>
 </body>
 </html>

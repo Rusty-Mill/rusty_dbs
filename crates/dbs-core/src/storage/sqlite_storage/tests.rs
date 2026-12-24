@@ -1485,3 +1485,60 @@ fn duplicate_media_urls_keep_archived_bytes_when_refresh_has_none() {
     assert_eq!(blobs, 2, "both a (retained) and b (new) must hold bytes");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn exported_item_rows_match_the_documented_schema_contract() {
+    let (storage, _, _) = seeded_storage();
+    let rows: Vec<ItemRow> = storage
+        .iter_items(&ExportQuery::default())
+        .unwrap()
+        .collect();
+    let mut keys: Vec<&str> = rows[0].keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    let mut want: Vec<&str> = crate::export::ITEM_FIELDS.to_vec();
+    want.push("raw");
+    want.sort_unstable();
+    assert_eq!(keys, want);
+}
+
+#[test]
+fn changed_since_returns_only_recent_changes_plus_tombstones() {
+    let (mut storage, source, run_id) = seeded_storage();
+    let mut deleted = prepared("e1", "h1");
+    deleted.deleted = true;
+    storage
+        .upsert_items(source.id, run_id, &[deleted], false, 0)
+        .unwrap();
+    storage
+        .conn
+        .execute(
+            "UPDATE items SET last_changed_at='2020-01-01T00:00:00Z' WHERE external_id='e2'",
+            [],
+        )
+        .unwrap();
+    let q = |ts: &str| ExportQuery {
+        changed_since: Some(ts.parse().unwrap()),
+        ..Default::default()
+    };
+    let rows: Vec<ItemRow> = storage
+        .iter_items(&q("2025-01-01T00:00:00Z"))
+        .unwrap()
+        .collect();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["external_id"], Value::from("e1"));
+    assert_eq!(rows[0]["deleted"], Value::from(true));
+    assert_eq!(
+        storage
+            .iter_items(&q("2020-01-01T00:00:00Z"))
+            .unwrap()
+            .count(),
+        2
+    );
+    assert_eq!(
+        storage
+            .iter_items(&q("2999-01-01T00:00:00Z"))
+            .unwrap()
+            .count(),
+        0
+    );
+}

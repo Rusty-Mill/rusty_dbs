@@ -48,7 +48,16 @@ use crate::AppState;
 /// own doc comment on that flag is the source of truth this list
 /// mirrors — there's no canonical list exported from `dbs-core` today).
 const EXPORT_FORMATS: &[&str] = &[
-    "json", "ndjson", "csv", "markdown", "archive", "obsidian", "wiki",
+    "json",
+    "ndjson",
+    "csv",
+    "markdown",
+    "archive",
+    "obsidian",
+    "wiki",
+    "html",
+    "bookmarks",
+    "opml",
 ];
 
 /// Every `/api` failure becomes one JSON shape: `{"detail": "..."}"`
@@ -128,6 +137,7 @@ pub(crate) fn router() -> Router<AppState> {
         .route("/api/verify", get(verify))
         .route("/api/items", get(items))
         .route("/api/items/:id", get(item_detail))
+        .route("/api/items/:id/revisions", get(item_revisions))
         .route("/api/media/:id", get(media))
         .route("/api/thumb/:id", get(thumb))
         .route("/api/connectors", get(connectors))

@@ -392,26 +392,34 @@ fn download_enclosure(
     if target.exists() && target.metadata().map(|m| m.len() > 0).unwrap_or(false) {
         return Some(target);
     }
+    // Enclosure URLs of private feeds carry tokens: never print them whole.
+    let feed = FeedRef {
+        url: url.to_string(),
+        private: true,
+    };
+    let shown = feed.label();
     let response = match http.borrow_mut().get(url) {
         Ok(r) => r,
         Err(e) => {
-            eprintln!("podcast: audio download failed for {url}: {e}");
+            let e = classify_feed_error(e, &feed);
+            eprintln!("podcast: audio download failed for {shown}: {e}");
             return None;
         }
     };
     let bytes = match response.bytes() {
         Ok(b) => b,
         Err(e) => {
-            eprintln!("podcast: audio download failed for {url}: {e}");
+            let e = e.without_url();
+            eprintln!("podcast: audio download failed for {shown}: {e}");
             return None;
         }
     };
     if let Err(e) = std::fs::create_dir_all(&folder) {
-        eprintln!("podcast: audio download failed for {url}: {e}");
+        eprintln!("podcast: audio download failed for {shown}: {e}");
         return None;
     }
     if let Err(e) = std::fs::write(&target, &bytes) {
-        eprintln!("podcast: audio download failed for {url}: {e}");
+        eprintln!("podcast: audio download failed for {shown}: {e}");
         return None;
     }
     Some(target)
