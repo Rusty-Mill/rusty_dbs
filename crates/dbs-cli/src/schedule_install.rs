@@ -125,9 +125,9 @@ fn xml(s: &str) -> String {
 }
 
 pub(super) fn render_service(s: &Spec) -> String {
-    let exec = std::iter::once(s.exe.display().to_string())
-        .chain(s.args())
-        .map(|a| sd_quote(&a, true))
+    // systemd resolves the executable path without `$` expansion, unlike arguments.
+    let exec = std::iter::once(sd_quote(&s.exe.display().to_string(), false))
+        .chain(s.args().iter().map(|a| sd_quote(a, true)))
         .collect::<Vec<_>>()
         .join(" ");
     format!(
@@ -162,9 +162,9 @@ pub(super) fn render_cron_line(s: &Spec) -> String {
         .map(|a| sh_quote(&a))
         .collect::<Vec<_>>()
         .join(" ");
-    // Load .env (if any) into the environment; `%` is special in crontab.
+    // dbs reads the config dir's .env itself; `%` is special in crontab.
     let line = format!(
-        "{when} cd {wd} && PATH={path} && export PATH && {{ [ ! -f .env ] || {{ set -a; . ./.env; set +a; }}; }} && {cmd} >> {log} 2>&1 {CRON_MARK}",
+        "{when} cd {wd} && PATH={path} && export PATH && {cmd} >> {log} 2>&1 {CRON_MARK}",
         wd = sh_quote(&s.workdir.display().to_string()),
         path = sh_quote(&s.path_env),
         log = sh_quote(&s.log.display().to_string()),
@@ -202,11 +202,16 @@ pub(super) fn render_plist(s: &Spec) -> String {
     )
 }
 
+/// A crontab line we generated: the marker is its exact terminal suffix.
+fn is_ours(line: &str) -> bool {
+    line.trim_end().ends_with(CRON_MARK)
+}
+
 /// Removes any previous dbs line, then appends `line` when given.
 pub(super) fn merge_crontab(current: &str, line: Option<&str>) -> String {
     let mut out: String = current
         .lines()
-        .filter(|l| !l.contains(CRON_MARK))
+        .filter(|l| !is_ours(l))
         .map(|l| format!("{l}\n"))
         .collect();
     if let Some(l) = line {
@@ -361,7 +366,7 @@ fn status(b: Backend, home: &Path) -> String {
         Backend::Cron => match read_crontab() {
             Err(e) => format!("cron: unknown ({e})"),
             Ok(t) => {
-                let line = t.lines().find(|l| l.contains(CRON_MARK));
+                let line = t.lines().find(|l| is_ours(l));
                 format!(
                     "cron: installed={}\n{}",
                     line.is_some(),
@@ -573,13 +578,13 @@ mod tests {
     }
 
     #[test]
-    fn cron_line_is_absolute_loads_env_and_is_marked() {
+    fn cron_line_is_absolute_does_not_source_env_and_is_marked() {
         let out = render_cron_line(&spec());
         assert!(
             out.starts_with("30 4 * * * cd '/home/me/dbs data' && PATH='/opt/dbs/bin:"),
             "{out}"
         );
-        assert!(out.contains(". ./.env"), "{out}");
+        assert!(!out.contains(".env"), "{out}");
         assert!(out.contains("'/opt/dbs/bin/dbs' '--config' '/home/me/dbs data/dbs.toml' 'backup' '--all' '--only-due'"), "{out}");
         assert!(out.ends_with(CRON_MARK), "{out}");
         let hourly = render_cron_line(&Spec {
@@ -619,6 +624,29 @@ mod tests {
             ..spec()
         });
         assert!(!hourly.contains("<key>Hour</key>"), "{hourly}");
+    }
+
+    #[test]
+    fn cron_ownership_requires_the_terminal_marker() {
+        let cur = "0 1 * * * echo '# dbs-schedule audit'\n1 1 * * * x # dbs-schedule \n";
+        assert_eq!(
+            merge_crontab(cur, None),
+            "0 1 * * * echo '# dbs-schedule audit'\n"
+        );
+    }
+
+    #[test]
+    fn systemd_exe_keeps_literal_dollar_while_args_double_it() {
+        let s = Spec {
+            exe: "/opt/a$b/dbs".into(),
+            config: "/c$d.toml".into(),
+            ..spec()
+        };
+        let out = render_service(&s);
+        assert!(
+            out.contains("ExecStart=\"/opt/a$b/dbs\" \"--config\" \"/c$$d.toml\""),
+            "{out}"
+        );
     }
 
     #[test]
