@@ -330,19 +330,23 @@ pub fn run_connector_subprocess_canary(
     // above, so the reads and the killer thread never contend over
     // anything but the kill/wait calls themselves.
     let child = std::sync::Arc::new(std::sync::Mutex::new(child));
+    // Set once the handshake read has returned: a kill after that cannot
+    // be what ended the read.
+    let read_finished = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let killer = cancel.map(|c| {
         let child = std::sync::Arc::clone(&child);
+        let read_finished = std::sync::Arc::clone(&read_finished);
         let cancel = c.clone();
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let stop_for_thread = std::sync::Arc::clone(&stop);
         let handle = std::thread::spawn(move || {
             while !stop_for_thread.load(std::sync::atomic::Ordering::Relaxed) {
                 if cancel.cancelled() {
-                    let _ = crate::sync::lock(&child).kill();
-                    return;
+                    return kill_if_still_running(&child, &read_finished);
                 }
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
+            false
         });
         (handle, stop)
     });
@@ -356,10 +360,29 @@ pub fn run_connector_subprocess_canary(
     // actually begins.
     let mut handshake_line = String::new();
     let handshake_read = reader.read_line(&mut handshake_line);
+    read_finished.store(true, std::sync::atomic::Ordering::SeqCst);
     if !matches!(handshake_read, Ok(n) if n > 0) {
-        if let Some((handle, stop)) = killer {
+        // Only a kill by the cancel watcher makes this a stop: a child or
+        // protocol failure that preceded a late cancel keeps its error.
+        let killed_by_cancel = killer.is_some_and(|(handle, stop)| {
             stop.store(true, std::sync::atomic::Ordering::Relaxed);
-            let _ = handle.join();
+            handle.join().unwrap_or(false)
+        });
+        // Cancelled (or out of time budget) before the handshake: a stop,
+        // not a connector failure — nothing was fetched or committed.
+        if killed_by_cancel {
+            let mut child = crate::sync::lock(&child);
+            let _ = child.kill();
+            let _ = child.wait();
+            return Ok(ConnectorRunOutcome {
+                status: RunStatus::Interrupted,
+                warnings: vec![
+                    "manually stopped before completion — committed data and the cursor \
+                     are preserved; the next run resumes from the last checkpoint"
+                        .to_string(),
+                ],
+                ..ConnectorRunOutcome::default()
+            });
         }
         let error = match handshake_read {
             Ok(_) => "connector subprocess exited before writing its handshake line".to_string(),
@@ -631,6 +654,21 @@ pub fn run_connector_subprocess_canary(
     })
 }
 
+/// The cancel watcher's kill: always kills (it is what unblocks a read on
+/// a hung child), and returns true only with evidence that the
+/// cancellation ended the child: the handshake read had not yet returned
+/// and the child was still running when the kill succeeded. Anything
+/// ambiguous returns false, so an independent failure keeps its error.
+fn kill_if_still_running(
+    child: &std::sync::Mutex<Child>,
+    read_finished: &std::sync::atomic::AtomicBool,
+) -> bool {
+    let mut child = crate::sync::lock(child);
+    let evidence = !read_finished.load(std::sync::atomic::Ordering::SeqCst)
+        && matches!(child.try_wait(), Ok(None));
+    child.kill().is_ok() && evidence
+}
+
 /// Emits one mid-run [`ProgressPhase::Checkpoint`] event: what has been
 /// fetched and committed so far, plus the connector's checkpoint note
 /// (e.g. "collection page 3") so the UI can show where the run is.
@@ -812,5 +850,59 @@ impl ConnectorRunner for SubprocessRunner<'_> {
             progress,
             self.config.canary,
         )
+    }
+}
+
+#[cfg(test)]
+mod kill_tests {
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Mutex;
+
+    fn long_child() -> Child {
+        #[cfg(unix)]
+        let mut c = Command::new("sleep");
+        #[cfg(unix)]
+        c.arg("30");
+        #[cfg(windows)]
+        let mut c = Command::new("ping");
+        #[cfg(windows)]
+        c.args(["-n", "30", "127.0.0.1"]);
+        c.stdout(Stdio::null()).spawn().unwrap()
+    }
+
+    fn short_child() -> Child {
+        #[cfg(unix)]
+        let mut c = Command::new("true");
+        #[cfg(windows)]
+        let mut c = Command::new("cmd");
+        #[cfg(windows)]
+        c.args(["/C", "exit"]);
+        c.spawn().unwrap()
+    }
+
+    #[test]
+    fn running_child_before_the_read_returned_is_killed_and_reported() {
+        let child = Mutex::new(long_child());
+        assert!(kill_if_still_running(&child, &AtomicBool::new(false)));
+        assert!(child.lock().unwrap().wait().is_ok());
+    }
+
+    #[test]
+    fn a_late_cancel_after_the_read_returned_is_not_attributed_to_cancellation() {
+        let child = Mutex::new(long_child());
+        assert!(!kill_if_still_running(&child, &AtomicBool::new(true)));
+        // Still killed: that is what unblocks later reads of a hung child.
+        assert!(child.lock().unwrap().wait().is_ok());
+    }
+
+    #[test]
+    fn a_child_that_already_exited_is_not_attributed_to_cancellation() {
+        let mut c = short_child();
+        c.wait().unwrap();
+        assert!(!kill_if_still_running(
+            &Mutex::new(c),
+            &AtomicBool::new(false)
+        ));
     }
 }

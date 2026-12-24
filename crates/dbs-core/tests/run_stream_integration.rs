@@ -564,6 +564,60 @@ fn cancelling_mid_run_actually_kills_the_child_instead_of_waiting_for_it() {
     assert!(matches!(outcome.status, dbs_core::RunStatus::Interrupted));
 }
 
+#[test]
+fn cancelling_before_the_handshake_is_interrupted_not_failed() {
+    let (mut storage, source_id) = open_storage_with_source();
+    let run_id = storage
+        .begin_run(source_id, "rusty_dbs:fixture", "incremental", None)
+        .unwrap();
+    // `hang` sleeps before writing any handshake line.
+    let rc = connector(&["hang"], Capabilities::default());
+    let cancel = CancelToken::new();
+    let cancel_for_thread = cancel.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(150));
+        cancel_for_thread.cancel();
+    });
+
+    let outcome = run_connector_subprocess(
+        &mut storage,
+        &rc,
+        wire_ctx(source_id, run_id, "incremental"),
+        0.5,
+        500,
+        Some(&cancel),
+    )
+    .unwrap();
+
+    assert!(matches!(outcome.status, dbs_core::RunStatus::Interrupted));
+    assert_eq!(outcome.error, None);
+}
+
+#[test]
+fn early_exit_before_the_handshake_stays_failed_even_with_a_cancel_token() {
+    let (mut storage, source_id) = open_storage_with_source();
+    let run_id = storage
+        .begin_run(source_id, "rusty_dbs:fixture", "incremental", None)
+        .unwrap();
+    // `no-output` exits at once without a handshake; the token never fires.
+    let rc = connector(&["no-output"], Capabilities::default());
+    let cancel = CancelToken::new();
+    let outcome = run_connector_subprocess(
+        &mut storage,
+        &rc,
+        wire_ctx(source_id, run_id, "incremental"),
+        0.5,
+        500,
+        Some(&cancel),
+    )
+    .unwrap();
+    assert!(matches!(outcome.status, dbs_core::RunStatus::Failed));
+    assert!(outcome
+        .error
+        .unwrap()
+        .contains("before writing its handshake"));
+}
+
 /// Regression for the bug where a connector's declared secret was
 /// resolved purely from the *process* environment — a value written to
 /// `.env` (the documented, `dbs init`-instructed, web-UI-"API
