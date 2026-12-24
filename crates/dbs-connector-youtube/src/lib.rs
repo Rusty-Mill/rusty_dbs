@@ -393,6 +393,10 @@ impl YouTubeConnector {
         cmd.stdin(Stdio::null())
             .stdout(stdout_file)
             .stderr(Stdio::null());
+        // Own process group, so a timeout (or exit) can take down every
+        // descendant (ffmpeg, ...), not just yt-dlp.
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
         let mut child = match dbs_connector_support::spawn_retrying_busy(&mut cmd) {
             Ok(c) => c,
             Err(e) => {
@@ -401,7 +405,7 @@ impl YouTubeConnector {
             }
         };
         let stdout = match wait_or_kill(&mut child, self.config.download_timeout)
-            .and_then(|()| std::fs::read_to_string(&stdout_path).map_err(|e| e.to_string()))
+            .and_then(|()| read_capped(&stdout_path))
         {
             Ok(s) => s,
             Err(why) => {
@@ -529,10 +533,12 @@ fn is_safe_ext(ext: &str) -> bool {
 fn wait_or_kill(child: &mut std::process::Child, timeout_secs: u64) -> Result<(), String> {
     let deadline =
         (timeout_secs > 0).then(|| std::time::Instant::now() + Duration::from_secs(timeout_secs));
+    let pgid = child.id();
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) if deadline.is_some_and(|d| std::time::Instant::now() >= d) => {
+                kill_group(pgid);
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err(format!("timed out after {timeout_secs}s"));
@@ -541,11 +547,40 @@ fn wait_or_kill(child: &mut std::process::Child, timeout_secs: u64) -> Result<()
             Err(e) => return Err(e.to_string()),
         }
     };
+    // Whatever the outcome, no descendant may keep writing afterwards.
+    kill_group(pgid);
     if status.success() {
         Ok(())
     } else {
         Err(format!("yt-dlp exited with {status}"))
     }
+}
+
+/// SIGKILLs the process group led by `pgid` (set up by `process_group(0)`).
+#[cfg(unix)]
+fn kill_group(pgid: u32) {
+    let _ = Command::new("kill")
+        .arg("-KILL")
+        .arg("--")
+        .arg(format!("-{pgid}"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+#[cfg(not(unix))]
+fn kill_group(_pgid: u32) {}
+
+/// The printed-path file, read at most 64 KiB (a runaway descendant
+/// can't make us buffer more).
+fn read_capped(path: &Path) -> Result<String, String> {
+    use std::io::Read;
+    let mut buf = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|f| f.take(64 * 1024).read_to_end(&mut buf))
+        .map_err(|e| e.to_string())?;
+    Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
 /// The bare video id of a `<list>:<id>` item, if it is safe as a file
@@ -1841,5 +1876,35 @@ esac"#,
             "blocked on the orphan"
         );
         assert!(medias[0][0].url.ends_with("v1.mp4"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_timed_out_download_kills_its_descendants_too() {
+        let dir = temp_dir("dl-group");
+        let survived = dir.join("survived");
+        let bin = write_fake_yt_dlp(
+            &dir,
+            "fake-yt-dlp.sh",
+            &format!(
+                r#"case "$*" in
+  *--no-simulate*) (sleep 3; touch "{}") & wait ;;
+  *list=WL*) echo '{{"title":"WL","entries":[{{"id":"v1","title":"One"}}]}}' ;;
+  *) echo '{{"entries":[]}}' ;;
+esac"#,
+                survived.display()
+            ),
+        );
+        let mut ctx = ctx_with(None);
+        ctx.store_media = true;
+        ctx.download_dir = Some(dir.join("dl"));
+        let cfg = YouTubeConfig {
+            download_timeout: 1,
+            ..config_with_browser_cookies()
+        };
+        let mut c = YouTubeConnector::new(cfg).with_yt_dlp_bin(bin.to_string_lossy());
+        let _ = events(c.fetch(&ctx));
+        std::thread::sleep(Duration::from_secs(4));
+        assert!(!survived.exists(), "a descendant outlived the timeout");
     }
 }
