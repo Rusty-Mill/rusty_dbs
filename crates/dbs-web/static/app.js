@@ -929,7 +929,9 @@ function closeDrawer() {
   drawer.setAttribute("aria-hidden", "true");
 }
 
+let drawerOpening = 0; // bumped per open, so a slow load can't paint a newer drawer
 async function openItemDrawer(id) {
+  const opening = ++drawerOpening;
   const drawer = $("#item-drawer");
   const body = $("#item-drawer-body");
   body.innerHTML = "Loading…";
@@ -937,7 +939,8 @@ async function openItemDrawer(id) {
   drawer.setAttribute("aria-hidden", "false");
   let item;
   try { item = await api(`/api/items/${id}`); }
-  catch (e) { body.textContent = e.message; return; }
+  catch (e) { if (opening === drawerOpening) body.textContent = e.message; return; }
+  if (opening !== drawerOpening) return;
   $("#item-drawer-title").textContent = item.title || item.external_id;
   body.innerHTML = "";
 
@@ -983,7 +986,8 @@ async function openItemDrawer(id) {
     });
     body.append(mediaBox);
   }
-  if (item.revision > 1) await renderRevisions(body, id);
+  if (item.revision > 1) await renderRevisions(body, id, () => opening === drawerOpening);
+  if (opening !== drawerOpening) return;
   body.append(el("pre", { className: "log tall", textContent: JSON.stringify(item.raw, null, 2) }));
 }
 $("#item-drawer-close").addEventListener("click", closeDrawer);

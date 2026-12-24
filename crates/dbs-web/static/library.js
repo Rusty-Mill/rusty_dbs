@@ -62,11 +62,11 @@ function diffView(a, b) {
   return box;
 }
 
-async function renderRevisions(body, itemId) {
+async function renderRevisions(body, itemId, isCurrent = () => true) {
   let revs;
   try { revs = (await api(`/api/items/${itemId}/revisions`)).revisions; }
-  catch (e) { body.append(el("p", { className: "muted", textContent: e.message })); return; }
-  if (revs.length < 2) return;
+  catch (e) { if (isCurrent()) body.append(el("p", { className: "muted", textContent: e.message })); return; }
+  if (!isCurrent() || revs.length < 2) return;
   const opts = (sel) => revs.map((r, i) => {
     const o = el("option", { value: i, textContent: `rev ${r.revision} · ${fmtStamp(r.captured_at)} · ${r.change_kind}` });
     o.selected = i === sel;
