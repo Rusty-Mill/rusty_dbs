@@ -163,6 +163,8 @@ pub struct Config {
     pub canary: crate::canary::Canary,
     /// Worker pool size for `backup --all` (CLI `--parallel` overrides).
     pub parallel: u32,
+    /// Rotated snapshots taken after a successful `backup --all`.
+    pub snapshot: crate::snapshot::SnapshotConfig,
     pub sources: HashMap<String, SourceConfig>,
     pub connectors: HashMap<String, ConnectorOverride>,
     /// Extra directory to scan for `dbs-connector-*` binaries (issue
@@ -202,6 +204,11 @@ impl Config {
             return self.database.clone();
         }
         self.database_path().to_string_lossy().into_owned()
+    }
+
+    /// `snapshot_dir` resolved like every other path, or `None` (off).
+    pub fn snapshot_dir_path(&self) -> Option<PathBuf> {
+        self.snapshot.dir.as_deref().map(|d| self.resolve(d))
     }
 
     pub fn export_path(&self) -> PathBuf {
@@ -594,6 +601,17 @@ pub fn load_config(path: &Path) -> Result<Config, DbsError> {
         sweep_safety_fraction: as_f64_or(table_get(&dbs_section, "sweep_safety_fraction"), 0.5),
         canary,
         parallel: as_u32_or(table_get(&dbs_section, "parallel"), 1),
+        snapshot: crate::snapshot::SnapshotConfig {
+            dir: table_get(&dbs_section, "snapshot_dir")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(String::from),
+            keep: as_u32_or(table_get(&dbs_section, "snapshot_keep"), 7),
+            passphrase_env: table_get(&dbs_section, "snapshot_passphrase_env")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(String::from),
+        },
         sources,
         connectors,
         connectors_dir: table_get(&dbs_section, "connectors_dir")

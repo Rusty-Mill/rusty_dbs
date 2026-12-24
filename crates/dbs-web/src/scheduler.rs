@@ -156,6 +156,7 @@ mod tests {
             sweep_safety_fraction: 0.5,
             canary: Default::default(),
             parallel: 1,
+            snapshot: Default::default(),
             sources: HashMap::new(),
             connectors: HashMap::new(),
             connectors_dir: None,

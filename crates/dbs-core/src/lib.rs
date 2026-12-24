@@ -31,6 +31,7 @@ pub mod restore;
 pub mod run_stream;
 pub mod secrets;
 pub mod service;
+pub mod snapshot;
 pub mod storage;
 pub mod sync;
 pub mod templates;
@@ -85,6 +86,7 @@ pub use run_stream::{
 };
 pub use secrets::Secrets;
 pub use service::{ConnectorRunOutcome, ConnectorRunner, UnimplementedRunner};
+pub use snapshot::{restore_drill, DrillReport, SnapshotConfig, SnapshotOutcome};
 pub use storage::sqlite::open_connection;
 pub use storage::sqlite_storage::SqliteStorage;
 pub use storage::{BatchResult, ExportQuery, ItemRow, PreparedItem, SourceRecord, Storage};

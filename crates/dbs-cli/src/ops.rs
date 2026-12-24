@@ -524,6 +524,84 @@ pub(super) fn cmd_schedule(config_path: &Path, interval: &str) -> i32 {
     0
 }
 
+/// `dbs restore-drill`: exit 0 when the snapshot restores cleanly and matches
+/// the live DB, 3 when it does not, config-error code on unusable input.
+pub(super) fn cmd_restore_drill(
+    config_path: &Path,
+    snapshot: Option<PathBuf>,
+    json_out: bool,
+) -> i32 {
+    let cfg = match load_config(config_path) {
+        Ok(cfg) => cfg,
+        Err(e) => return report_config_error(&e),
+    };
+    let path = match snapshot {
+        Some(p) => p,
+        None => {
+            let Some(dir) = cfg.snapshot_dir_path() else {
+                eprintln!("no snapshot given and snapshot_dir is not configured");
+                return CONFIG_ERROR_EXIT_CODE;
+            };
+            match dbs_core::snapshot::list_snapshots(&dir).map(|mut v| v.pop()) {
+                Ok(Some(p)) => p,
+                Ok(None) => {
+                    eprintln!("no snapshots in {}", dir.display());
+                    return CONFIG_ERROR_EXIT_CODE;
+                }
+                Err(e) => return report_config_error(&e),
+            }
+        }
+    };
+    let pass = match snapshot_passphrase(config_path, &cfg) {
+        Ok(p) => p,
+        Err(e) if dbs_core::crypto::is_encrypted(&path) => return report_config_error(&e),
+        Err(_) => None,
+    };
+    let live = (cfg.database != ":memory:").then(|| cfg.database_path());
+    let report = match dbs_core::restore_drill(&path, pass.as_deref(), live.as_deref()) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("restore drill FAILED: {e}");
+            return 3;
+        }
+    };
+    if json_out {
+        match serde_json::to_string_pretty(&report) {
+            Ok(s) => println!("{s}"),
+            Err(e) => {
+                eprintln!("failed to encode drill report as JSON: {e}");
+                return CONFIG_ERROR_EXIT_CODE;
+            }
+        }
+    } else {
+        let c = report.snapshot_counts;
+        println!("Snapshot: {}", report.snapshot);
+        println!("  integrity: {}", report.integrity);
+        println!(
+            "  snapshot:  {} sources, {} items, {} revisions",
+            c.sources, c.items, c.revisions
+        );
+        if let Some(l) = report.live_counts {
+            println!(
+                "  live:      {} sources, {} items, {} revisions",
+                l.sources, l.items, l.revisions
+            );
+        }
+        for w in &report.warnings {
+            println!("  WARNING: {w}");
+        }
+        for p in &report.problems {
+            println!("  PROBLEM: {p}");
+        }
+        println!("{}", if report.ok() { "OK" } else { "FAILED" });
+    }
+    if report.ok() {
+        0
+    } else {
+        3
+    }
+}
+
 #[cfg(test)]
 mod schedule_tests {
     //! `render_schedule` takes `windows` as a plain argument (not a

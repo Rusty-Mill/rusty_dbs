@@ -986,6 +986,11 @@ mod tests {
     }
 
     #[test]
+    fn download_audio_is_off_by_default() {
+        assert!(!PodcastConfig::default().download_audio);
+    }
+
+    #[test]
     fn download_audio_downloads_the_enclosure_into_the_download_dir() {
         let mut server = mockito::Server::new();
         let _m_feed = server

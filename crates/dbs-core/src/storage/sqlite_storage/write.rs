@@ -126,6 +126,11 @@ pub(super) fn update_item(
             params![now, run_id, ex.id],
         )
         .map_err(|e| storage_err("failed to bump item last_seen_at", e))?;
+        // The content hash excludes media, so bytes that arrive later
+        // (`store_media` turned on, a download retried) land here.
+        if store_media && brings_new_media(tx, ex.id, it, max_media_bytes)? {
+            replace_media(tx, ex.id, it, now, store_media, max_media_bytes)?;
+        }
         res.unchanged += 1;
     }
     Ok(ExistingRow {
@@ -203,6 +208,43 @@ pub(super) fn insert_revision(
     )
     .map_err(|e| storage_err("failed to insert item revision", e))?;
     Ok(())
+}
+
+/// Whether `it` carries media bytes (supplied, or a local file) that the
+/// stored rows lack. A remote URL never qualifies, so a failed download
+/// cannot replace bytes stored earlier. A file over the cap counts until
+/// its path is recorded.
+fn brings_new_media(
+    tx: &rusqlite::Transaction<'_>,
+    item_id: i64,
+    it: &PreparedItem,
+    max_media_bytes: u64,
+) -> Result<bool, DbsError> {
+    let fits = |len: u64| max_media_bytes == 0 || len <= max_media_bytes;
+    for raw in &it.media {
+        let m: MediaRef = serde_json::from_value(raw.clone())
+            .map_err(|e| DbsError::Storage(format!("invalid media entry: {e}")))?;
+        let (within_cap, is_file) = match &m.data {
+            Some(data) if fits(data.len() as u64) => (true, false),
+            Some(_) => continue,
+            None => match std::fs::metadata(crate::storage::sqlite::shellexpand_home(&m.url)) {
+                Ok(meta) if meta.is_file() => (fits(meta.len()), true),
+                _ => continue,
+            },
+        };
+        let stored: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM media WHERE item_id=?1 AND url=?2
+                     AND (data IS NOT NULL OR (?3 AND local_path IS NOT NULL)))",
+                params![item_id, m.url, is_file && !within_cap],
+                |r| r.get(0),
+            )
+            .map_err(|e| storage_err("failed to check stored media", e))?;
+        if !stored {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Deletes then re-inserts every media row for `item_id` — a no-op when
