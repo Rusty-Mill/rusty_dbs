@@ -20,6 +20,11 @@ default_overlap_seconds = 300    # re-scan window to avoid boundary gaps
 # sweep_safety_fraction = 0.5    # refuse reconcile sweeps deleting more than this
 # canary_threshold = 0.2         # suspect run when more than this share of items miss a required field
 # canary_min_items = 20          # ...judged only past this many items
+# snapshot_dir = "snapshots"     # after a fully successful `backup --all`, write a
+#                                # timestamped DB snapshot here (and prune revisions)
+# snapshot_keep = 7              # newest snapshots to keep
+# snapshot_passphrase_env = "DBS_SNAPSHOT_PASSPHRASE"  # encrypt snapshots (.db.enc);
+#                                # the passphrase lives in .env / the environment
 # parallel = 1                   # back up N sources at once with --all (CLI
 #                                # --parallel overrides; browser-heavy
 #                                # connectors never overlap each other)

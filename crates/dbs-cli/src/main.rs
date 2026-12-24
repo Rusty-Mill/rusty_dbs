@@ -407,6 +407,15 @@ enum Command {
         #[arg(long = "json")]
         json_out: bool,
     },
+    /// Prove a snapshot restores: decrypt to a temp DB, integrity-check,
+    /// count rows and compare with the live database (exit 3 on failure).
+    RestoreDrill {
+        /// Snapshot file (default: newest in `snapshot_dir`).
+        snapshot: Option<PathBuf>,
+        /// Machine-readable output.
+        #[arg(long = "json")]
+        json_out: bool,
+    },
     /// Print a cron/systemd (or Task Scheduler) snippet, or install/remove/inspect a user timer.
     Schedule(ScheduleArgs),
     /// Run the optional local web UI.
@@ -729,6 +738,9 @@ fn run() -> i32 {
             snapshot,
             json_out,
         } => cmd_maintain(&cli.config, vacuum, snapshot, json_out),
+        Command::RestoreDrill { snapshot, json_out } => {
+            cmd_restore_drill(&cli.config, snapshot, json_out)
+        }
         Command::Schedule(args) => cmd_schedule_args(&cli.config, args),
         Command::Serve {
             host,
