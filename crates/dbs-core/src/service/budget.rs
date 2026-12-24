@@ -30,7 +30,7 @@ fn sleep_unless_cancelled(d: Duration, token: &CancelToken) -> bool {
     !token.cancelled()
 }
 
-/// Runs `attempt(cancel, n)` until it succeeds, fails non-retryably, runs
+/// Runs `attempt(cancel, n, items_so_far)` until it succeeds, fails non-retryably, runs
 /// out of retries, or the budget/`cancel` fires. Attempt `n > 0` must
 /// re-read the cursor (earlier attempts may have committed checkpoints).
 /// Stats, items and warnings accumulate across attempts; the last
@@ -38,8 +38,9 @@ fn sleep_unless_cancelled(d: Duration, token: &CancelToken) -> bool {
 /// with an explanatory warning, never an error: the cursor is preserved.
 pub(super) fn run_budgeted(
     budget: &RunBudget,
+    limit: Option<u32>,
     cancel: Option<&CancelToken>,
-    mut attempt: impl FnMut(Option<&CancelToken>, u32) -> Result<ConnectorRunOutcome, DbsError>,
+    mut attempt: impl FnMut(Option<&CancelToken>, u32, u64) -> Result<ConnectorRunOutcome, DbsError>,
 ) -> ConnectorRunOutcome {
     let token = CancelToken::new();
     let timed_out = Arc::new(AtomicBool::new(false));
@@ -62,13 +63,23 @@ pub(super) fn run_budgeted(
         })
     });
 
+    // Propagate an already-cancelled caller token without waiting for the
+    // watcher thread's next poll.
+    let sync = || {
+        if cancel.is_some_and(CancelToken::cancelled) {
+            token.cancel();
+        }
+    };
+    let mut cut_in_backoff = false;
     let mut total = ConnectorRunOutcome::default();
     for n in 0..=budget.max_retries {
-        let out = attempt(Some(&token), n).unwrap_or_else(|e| ConnectorRunOutcome {
-            status: RunStatus::Failed,
-            error: Some(e.to_string()),
-            ..ConnectorRunOutcome::default()
-        });
+        sync();
+        let out =
+            attempt(Some(&token), n, total.items_seen).unwrap_or_else(|e| ConnectorRunOutcome {
+                status: RunStatus::Failed,
+                error: Some(e.to_string()),
+                ..ConnectorRunOutcome::default()
+            });
         total.stats.merge(&out.stats);
         total.items_seen += out.items_seen;
         total.cursor_after = out.cursor_after.or(total.cursor_after.take());
@@ -77,7 +88,9 @@ pub(super) fn run_budgeted(
         total.error = out.error;
         let retryable = matches!(total.status, RunStatus::Failed | RunStatus::Partial)
             && total.error.as_deref().is_some_and(is_retryable_message);
-        if !retryable || n == budget.max_retries || token.cancelled() {
+        sync();
+        let limit_spent = limit.is_some_and(|l| total.items_seen >= l as u64);
+        if !retryable || limit_spent || n == budget.max_retries || token.cancelled() {
             break;
         }
         total.warnings.push(format!(
@@ -86,6 +99,7 @@ pub(super) fn run_budgeted(
             total.error.as_deref().unwrap_or_default()
         ));
         if !sleep_unless_cancelled(backoff(budget.retry_backoff_seconds, n), &token) {
+            cut_in_backoff = true;
             break;
         }
     }
@@ -94,7 +108,11 @@ pub(super) fn run_budgeted(
     if let Some(w) = watcher {
         let _ = w.join();
     }
-    if timed_out.load(Ordering::Relaxed) && total.status == RunStatus::Interrupted {
+    let expired = timed_out.load(Ordering::Relaxed);
+    if expired && (total.status == RunStatus::Interrupted || cut_in_backoff) {
+        if let Some(e) = total.error.take() {
+            total.warnings.push(format!("last attempt failed: {e}"));
+        }
         total.status = RunStatus::Partial;
         total
             .warnings
@@ -141,7 +159,7 @@ mod tests {
     #[test]
     fn transient_failure_is_retried_and_totals_accumulate() {
         let calls = Cell::new(0);
-        let r = run_budgeted(&budget(2), None, |_, n| {
+        let r = run_budgeted(&budget(2), None, None, |_, n, _| {
             calls.set(calls.get() + 1);
             Ok(if n < 2 {
                 out(RunStatus::Partial, Some("transient fetch error: 503"), 3)
@@ -159,7 +177,7 @@ mod tests {
     #[test]
     fn retries_are_bounded() {
         let calls = Cell::new(0);
-        let r = run_budgeted(&budget(1), None, |_, _| {
+        let r = run_budgeted(&budget(1), None, None, |_, _, _| {
             calls.set(calls.get() + 1);
             Ok(out(RunStatus::Failed, Some("rate limited: 429"), 0))
         });
@@ -171,7 +189,7 @@ mod tests {
     #[test]
     fn non_retryable_errors_and_zero_retries_run_once() {
         let calls = Cell::new(0);
-        let r = run_budgeted(&budget(3), None, |_, _| {
+        let r = run_budgeted(&budget(3), None, None, |_, _, _| {
             calls.set(calls.get() + 1);
             Ok(out(
                 RunStatus::Failed,
@@ -180,7 +198,7 @@ mod tests {
             ))
         });
         assert_eq!((calls.get(), r.status), (1, RunStatus::Failed));
-        run_budgeted(&budget(0), None, |_, _| {
+        run_budgeted(&budget(0), None, None, |_, _, _| {
             calls.set(calls.get() + 1);
             Ok(out(RunStatus::Failed, Some("transient fetch error: x"), 0))
         });
@@ -190,7 +208,7 @@ mod tests {
     #[test]
     fn runner_error_becomes_failed_and_retryable() {
         let calls = Cell::new(0);
-        let r = run_budgeted(&budget(1), None, |_, _| {
+        let r = run_budgeted(&budget(1), None, None, |_, _, _| {
             calls.set(calls.get() + 1);
             Err(DbsError::Connector(
                 crate::errors::ConnectorError::Transient("boom".into()),
@@ -205,7 +223,7 @@ mod tests {
             max_run_seconds: 1,
             ..RunBudget::default()
         };
-        let r = run_budgeted(&b, None, |tok, _| {
+        let r = run_budgeted(&b, None, None, |tok, _, _| {
             let tok = tok.unwrap();
             while !tok.cancelled() {
                 std::thread::sleep(Duration::from_millis(10));
@@ -226,7 +244,7 @@ mod tests {
         let outer = CancelToken::new();
         outer.cancel();
         let calls = Cell::new(0);
-        let r = run_budgeted(&budget(5), Some(&outer), |tok, _| {
+        let r = run_budgeted(&budget(5), None, Some(&outer), |tok, _, _| {
             calls.set(calls.get() + 1);
             while !tok.unwrap().cancelled() {
                 std::thread::sleep(Duration::from_millis(10));
@@ -236,5 +254,60 @@ mod tests {
         assert_eq!(calls.get(), 1);
         assert_eq!(r.status, RunStatus::Partial);
         assert!(r.warnings.iter().all(|w| !w.contains("budget")));
+    }
+
+    #[test]
+    #[test]
+    fn retries_stop_once_the_item_limit_is_spent() {
+        let calls = Cell::new(0);
+        run_budgeted(&budget(3), Some(10), None, |_, _, _| {
+            calls.set(calls.get() + 1);
+            Ok(out(
+                RunStatus::Partial,
+                Some("transient fetch error: x"),
+                10,
+            ))
+        });
+        assert_eq!(calls.get(), 1);
+    }
+
+    #[test]
+    fn items_so_far_is_passed_to_each_attempt() {
+        let seen = std::cell::RefCell::new(Vec::new());
+        run_budgeted(&budget(1), None, None, |_, n, so_far| {
+            seen.borrow_mut().push(so_far);
+            Ok(if n == 0 {
+                out(RunStatus::Partial, Some("transient fetch error: x"), 80)
+            } else {
+                out(RunStatus::Success, None, 5)
+            })
+        });
+        assert_eq!(*seen.borrow(), vec![0, 80]);
+    }
+
+    #[test]
+    fn precancelled_caller_token_is_seen_by_the_first_attempt() {
+        let outer = CancelToken::new();
+        outer.cancel();
+        run_budgeted(&budget(0), None, Some(&outer), |tok, _, _| {
+            assert!(tok.unwrap().cancelled());
+            Ok(out(RunStatus::Success, None, 0))
+        });
+    }
+
+    #[test]
+    fn deadline_during_backoff_reports_partial_with_budget_warning() {
+        let b = RunBudget {
+            max_run_seconds: 1,
+            max_retries: 1,
+            retry_backoff_seconds: 30,
+            ..RunBudget::default()
+        };
+        let r = run_budgeted(&b, None, None, |_, _, _| {
+            Ok(out(RunStatus::Failed, Some("transient fetch error: x"), 0))
+        });
+        assert_eq!(r.status, RunStatus::Partial);
+        assert_eq!(r.error, None);
+        assert!(r.warnings.iter().any(|w| w.contains("budget of 1s")));
     }
 }

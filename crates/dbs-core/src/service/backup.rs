@@ -247,29 +247,36 @@ impl<'a> BackupService<'a> {
         let runner = self.runner;
         let storage: &mut dyn Storage = self.storage;
         let overlap = self.config.default_overlap_seconds as i64;
-        let outcome = run_budgeted(&sc.budget, opts.cancel.as_ref(), |cancel, n| {
-            // A retry resumes from whatever the earlier attempt committed.
-            let (cursor, since) = match n {
-                0 => (cursor.clone(), since),
-                _ => {
-                    let (c, w) = storage.load_cursor(source.id)?;
-                    (c, w.map(|w| crate::timeutil::minus_secs(w, overlap)))
-                }
-            };
-            runner.run_connector_with_progress(
-                storage,
-                &rc,
-                run_id,
-                source.id,
-                name,
-                &chosen_mode,
-                cursor.as_ref(),
-                since,
-                opts.limit,
-                cancel,
-                opts.on_progress,
-            )
-        });
+        let outcome = run_budgeted(
+            &sc.budget,
+            opts.limit,
+            opts.cancel.as_ref(),
+            |cancel, n, so_far| {
+                // A retry resumes from whatever the earlier attempt committed.
+                let (cursor, since) = match n {
+                    0 => (cursor.clone(), since),
+                    _ => {
+                        let (c, w) = storage.load_cursor(source.id)?;
+                        (c, w.map(|w| crate::timeutil::minus_secs(w, overlap)))
+                    }
+                };
+                runner.run_connector_with_progress(
+                    storage,
+                    &rc,
+                    run_id,
+                    source.id,
+                    name,
+                    &chosen_mode,
+                    cursor.as_ref(),
+                    since,
+                    // The item limit spans the whole run, not each attempt.
+                    opts.limit
+                        .map(|l| l.saturating_sub(so_far.min(u32::MAX as u64) as u32)),
+                    cancel,
+                    opts.on_progress,
+                )
+            },
+        );
         let finished_at = Timestamp::now();
 
         // Each cleanup step is best-effort and independent, mirroring
