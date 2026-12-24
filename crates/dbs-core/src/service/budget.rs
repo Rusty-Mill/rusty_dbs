@@ -71,6 +71,7 @@ pub(super) fn run_budgeted(
         }
     };
     let mut cut_in_backoff = false;
+    let mut committed = false;
     let mut total = ConnectorRunOutcome::default();
     for n in 0..=budget.max_retries {
         sync();
@@ -84,13 +85,18 @@ pub(super) fn run_budgeted(
         total.items_seen += out.items_seen;
         total.cursor_after = out.cursor_after.or(total.cursor_after.take());
         total.warnings.extend(out.warnings);
+        committed |= out.status == RunStatus::Partial;
         total.status = out.status;
         total.error = out.error;
         let retryable = matches!(total.status, RunStatus::Failed | RunStatus::Partial)
             && total.error.as_deref().is_some_and(is_retryable_message);
         sync();
         let limit_spent = limit.is_some_and(|l| total.items_seen >= l as u64);
-        if !retryable || limit_spent || n == budget.max_retries || token.cancelled() {
+        if !retryable || limit_spent || n == budget.max_retries {
+            break;
+        }
+        if token.cancelled() {
+            cut_in_backoff = true;
             break;
         }
         total.warnings.push(format!(
@@ -108,7 +114,21 @@ pub(super) fn run_budgeted(
     if let Some(w) = watcher {
         let _ = w.join();
     }
+    // An earlier attempt kept committed data: a later bare failure is
+    // still a partial run (the runner's own partial/failed distinction).
+    if committed && total.status == RunStatus::Failed {
+        total.status = RunStatus::Partial;
+    }
     let expired = timed_out.load(Ordering::Relaxed);
+    if cut_in_backoff && !expired {
+        if let Some(e) = total.error.take() {
+            total.warnings.push(format!("last attempt failed: {e}"));
+        }
+        total.status = RunStatus::Interrupted;
+        total
+            .warnings
+            .push("manually stopped before completion — committed data and the cursor are preserved; the next run resumes from the last checkpoint".to_string());
+    }
     if expired && (total.status == RunStatus::Interrupted || cut_in_backoff) {
         if let Some(e) = total.error.take() {
             total.warnings.push(format!("last attempt failed: {e}"));
@@ -252,7 +272,7 @@ mod tests {
             Ok(out(RunStatus::Partial, Some("transient fetch error: x"), 0))
         });
         assert_eq!(calls.get(), 1);
-        assert_eq!(r.status, RunStatus::Partial);
+        assert_eq!(r.status, RunStatus::Interrupted);
         assert!(r.warnings.iter().all(|w| !w.contains("budget")));
     }
 
@@ -309,5 +329,35 @@ mod tests {
         assert_eq!(r.status, RunStatus::Partial);
         assert_eq!(r.error, None);
         assert!(r.warnings.iter().any(|w| w.contains("budget of 1s")));
+    }
+
+    #[test]
+    fn failed_final_attempt_after_partial_stays_partial() {
+        let r = run_budgeted(&budget(1), None, None, |_, n, _| {
+            Ok(if n == 0 {
+                out(RunStatus::Partial, Some("transient fetch error: a"), 5)
+            } else {
+                out(RunStatus::Failed, Some("transient fetch error: b"), 0)
+            })
+        });
+        assert_eq!(r.status, RunStatus::Partial);
+        assert_eq!(r.items_seen, 5);
+    }
+
+    #[test]
+    fn caller_cancel_during_backoff_is_interrupted_not_failed() {
+        let outer = CancelToken::new();
+        let b = RunBudget {
+            max_retries: 1,
+            retry_backoff_seconds: 30,
+            ..RunBudget::default()
+        };
+        let o = outer.clone();
+        let r = run_budgeted(&b, None, Some(&outer), move |_, _, _| {
+            o.cancel();
+            Ok(out(RunStatus::Failed, Some("transient fetch error: x"), 0))
+        });
+        assert_eq!(r.status, RunStatus::Interrupted);
+        assert_eq!(r.error, None);
     }
 }
