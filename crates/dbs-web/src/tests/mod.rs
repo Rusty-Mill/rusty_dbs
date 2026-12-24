@@ -38,6 +38,7 @@ pub(super) fn test_config() -> dbs_core::Config {
         sweep_safety_fraction: 0.5,
         canary: Default::default(),
         parallel: 1,
+        snapshot: Default::default(),
         sources: std::collections::HashMap::new(),
         connectors: std::collections::HashMap::new(),
         connectors_dir: None,

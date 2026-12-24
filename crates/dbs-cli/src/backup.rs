@@ -176,7 +176,11 @@ pub(super) fn cmd_backup(
                 for result in &results {
                     print_run(result);
                 }
-                exit_code(&results)
+                let code = exit_code(&results);
+                if code == 0 && !dry_run {
+                    return snapshot_after_backup(config_path, &mut service, &cfg);
+                }
+                code
             }
             Err(e) => {
                 renderer.close();
@@ -221,6 +225,47 @@ pub(super) fn cmd_backup(
         Err(e) => {
             renderer.close();
             report_config_error(&e)
+        }
+    }
+}
+
+/// Snapshot passphrase from `snapshot_passphrase_env` (process env or
+/// `.env`); `Ok(None)` when snapshots are not encrypted.
+pub(super) fn snapshot_passphrase(
+    config_path: &Path,
+    cfg: &dbs_core::config::Config,
+) -> Result<Option<String>, DbsError> {
+    let Some(env_name) = cfg.snapshot.passphrase_env.as_deref() else {
+        return Ok(None);
+    };
+    let store = load_env_secret_store(config_path);
+    dbs_core::resolve_passphrase(Some(&store), env_name).map(Some)
+}
+
+/// Runs the configured snapshot after a fully successful `backup --all`.
+/// Returns the exit code: 0, or the config-error code if the snapshot failed
+/// (the backup itself already succeeded and is reported above).
+fn snapshot_after_backup(
+    config_path: &Path,
+    service: &mut BackupService<'_>,
+    cfg: &dbs_core::config::Config,
+) -> i32 {
+    let outcome = snapshot_passphrase(config_path, cfg)
+        .and_then(|pass| service.snapshot_rotate(pass.as_deref()));
+    match outcome {
+        Ok(None) => 0,
+        Ok(Some(o)) => {
+            println!(
+                "Snapshot: {} ({} bytes, {} old removed)",
+                o.path.display(),
+                o.bytes,
+                o.removed
+            );
+            0
+        }
+        Err(e) => {
+            eprintln!("snapshot failed: {e}");
+            CONFIG_ERROR_EXIT_CODE
         }
     }
 }

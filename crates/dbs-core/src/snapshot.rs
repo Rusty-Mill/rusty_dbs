@@ -1,0 +1,372 @@
+//! Rotated database snapshots and the restore drill.
+//!
+//! A snapshot is a `VACUUM INTO` copy named `dbs-<UTC stamp>.db`
+//! (`.db.enc` when encrypted with the export AES-GCM format). Names sort
+//! chronologically, so rotation is "keep the last N names". The drill
+//! proves a snapshot is restorable: decrypt to a temp file, run
+//! `PRAGMA integrity_check`, count rows, compare against the live DB.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use rusqlite::{Connection, OpenFlags};
+use serde::{Deserialize, Serialize};
+
+use crate::crypto::{decrypt_file, EncryptingWriter};
+use crate::errors::DbsError;
+
+const PREFIX: &str = "dbs-";
+const EXT: &str = ".db";
+const EXT_ENC: &str = ".db.enc";
+
+/// `[dbs] snapshot_*` settings. No `dir` means snapshots are off.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SnapshotConfig {
+    pub dir: Option<String>,
+    /// Newest snapshots to keep (0 is treated as 1: never delete the one just made).
+    pub keep: u32,
+    /// Env var holding the passphrase; present means encrypt.
+    pub passphrase_env: Option<String>,
+}
+
+impl Default for SnapshotConfig {
+    fn default() -> Self {
+        Self {
+            dir: None,
+            keep: 7,
+            passphrase_env: None,
+        }
+    }
+}
+
+fn io_err(what: &str, e: std::io::Error) -> DbsError {
+    DbsError::Storage(format!("snapshot {what}: {e}"))
+}
+
+/// `dbs-20261224T125900Z.db` (`.db.enc` when `encrypted`).
+pub fn snapshot_name(now: jiff::Timestamp, encrypted: bool) -> String {
+    let ext = if encrypted { EXT_ENC } else { EXT };
+    format!("{PREFIX}{}Z{ext}", now.strftime("%Y%m%dT%H%M%S"))
+}
+
+fn is_snapshot_name(name: &str) -> bool {
+    name.starts_with(PREFIX) && (name.ends_with(EXT) || name.ends_with(EXT_ENC))
+}
+
+/// Snapshots in `dir`, oldest first. A missing dir is empty.
+pub fn list_snapshots(dir: &Path) -> Result<Vec<PathBuf>, DbsError> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(e) => e,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(io_err("list", e)),
+    };
+    let mut found: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(is_snapshot_name)
+        })
+        .collect();
+    found.sort();
+    Ok(found)
+}
+
+/// Deletes all but the newest `keep` snapshots; returns the removed paths.
+pub fn rotate(dir: &Path, keep: u32) -> Result<Vec<PathBuf>, DbsError> {
+    let all = list_snapshots(dir)?;
+    let excess = all.len().saturating_sub(keep.max(1) as usize);
+    let doomed: Vec<PathBuf> = all.into_iter().take(excess).collect();
+    for path in &doomed {
+        std::fs::remove_file(path).map_err(|e| io_err("remove", e))?;
+    }
+    Ok(doomed)
+}
+
+/// Takes one snapshot into `dir` via `write_plain` (which must create the
+/// file it is handed), optionally encrypts it, then rotates to `keep`.
+pub fn take(
+    dir: &Path,
+    keep: u32,
+    passphrase: Option<&str>,
+    write_plain: impl FnOnce(&Path) -> Result<u64, DbsError>,
+) -> Result<SnapshotOutcome, DbsError> {
+    let now = jiff::Timestamp::now();
+    let plain = dir.join(snapshot_name(now, false));
+    let mut path = plain.clone();
+    let mut bytes = write_plain(&plain)?;
+    if let Some(pass) = passphrase {
+        path = dir.join(snapshot_name(now, true));
+        if let Err(e) = encrypt_and_remove(&plain, &path, pass) {
+            let _ = std::fs::remove_file(&plain);
+            let _ = std::fs::remove_file(&path);
+            return Err(e);
+        }
+        bytes = std::fs::metadata(&path)
+            .map_err(|e| io_err("stat", e))?
+            .len();
+    }
+    let removed = rotate(dir, keep)?.len();
+    Ok(SnapshotOutcome {
+        path,
+        bytes,
+        removed,
+    })
+}
+
+/// Encrypts `plain` into `dest` (export format) and deletes `plain`.
+pub fn encrypt_and_remove(plain: &Path, dest: &Path, passphrase: &str) -> Result<(), DbsError> {
+    let mut src = std::fs::File::open(plain).map_err(|e| io_err("open", e))?;
+    let out = std::fs::File::create(dest).map_err(|e| io_err("create", e))?;
+    let mut writer = EncryptingWriter::new(out, passphrase)?;
+    std::io::copy(&mut src, &mut writer).map_err(|e| io_err("encrypt", e))?;
+    writer.finish()?.flush().map_err(|e| io_err("flush", e))?;
+    std::fs::remove_file(plain).map_err(|e| io_err("remove plaintext", e))
+}
+
+/// What one automatic snapshot produced.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SnapshotOutcome {
+    pub path: PathBuf,
+    pub bytes: u64,
+    /// Older snapshots deleted by rotation.
+    pub removed: usize,
+}
+
+/// Row counts that must survive a restore.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Counts {
+    pub sources: u64,
+    pub items: u64,
+    pub revisions: u64,
+}
+
+/// Outcome of [`restore_drill`]. `ok` is the verdict; `problems` says why not.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DrillReport {
+    pub snapshot: String,
+    pub encrypted: bool,
+    pub integrity: String,
+    pub snapshot_counts: Counts,
+    pub live_counts: Option<Counts>,
+    pub problems: Vec<String>,
+}
+
+impl DrillReport {
+    pub fn ok(&self) -> bool {
+        self.problems.is_empty()
+    }
+}
+
+fn count(conn: &Connection, table: &str) -> Result<u64, DbsError> {
+    conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| {
+        r.get::<_, i64>(0)
+    })
+    .map(|n| u64::try_from(n).unwrap_or(0))
+    .map_err(|e| DbsError::Storage(format!("count {table}: {e}")))
+}
+
+fn open_ro(path: &Path) -> Result<Connection, DbsError> {
+    Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|e| DbsError::Storage(format!("open {}: {e}", path.display())))
+}
+
+/// Counts rows in a database file (read-only).
+pub fn count_rows(path: &Path) -> Result<Counts, DbsError> {
+    let conn = open_ro(path)?;
+    Ok(Counts {
+        sources: count(&conn, "sources")?,
+        items: count(&conn, "items")?,
+        revisions: count(&conn, "item_revisions")?,
+    })
+}
+
+fn integrity(path: &Path) -> Result<String, DbsError> {
+    open_ro(path)?
+        .query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))
+        .map_err(|e| DbsError::Storage(format!("integrity_check: {e}")))
+}
+
+/// Removes its file on drop, so a failed drill never leaves a plaintext copy.
+struct TempFile(PathBuf);
+
+impl Drop for TempFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// Restores `snapshot` into a temp DB, verifies it, and compares counts with
+/// `live` (when it exists). Errors are corruption or unreadable input; the
+/// report's `problems` list holds everything else (a snapshot with more rows
+/// than the live DB means the live DB lost data since).
+pub fn restore_drill(
+    snapshot: &Path,
+    passphrase: Option<&str>,
+    live: Option<&Path>,
+) -> Result<DrillReport, DbsError> {
+    let encrypted = crate::crypto::is_encrypted(snapshot);
+    let tmp;
+    let target: &Path = if encrypted {
+        let pass = passphrase.ok_or_else(|| {
+            DbsError::Config("snapshot is encrypted: a passphrase is required".to_string())
+        })?;
+        tmp = TempFile(std::env::temp_dir().join(format!(
+            "dbs-drill-{}-{}.db",
+            std::process::id(),
+            jiff::Timestamp::now().as_nanosecond()
+        )));
+        decrypt_file(snapshot, &tmp.0, pass)?;
+        &tmp.0
+    } else {
+        snapshot
+    };
+
+    let integrity = integrity(target)?;
+    let snapshot_counts = count_rows(target)?;
+    let live_counts = match live {
+        Some(p) if p.is_file() => Some(count_rows(p)?),
+        _ => None,
+    };
+
+    let mut problems = Vec::new();
+    if integrity != "ok" {
+        problems.push(format!("integrity_check: {integrity}"));
+    }
+    if let Some(l) = live_counts {
+        for (name, snap, now) in [
+            ("sources", snapshot_counts.sources, l.sources),
+            ("items", snapshot_counts.items, l.items),
+            ("revisions", snapshot_counts.revisions, l.revisions),
+        ] {
+            if snap > now {
+                problems.push(format!(
+                    "snapshot has {snap} {name} but the live database only {now}"
+                ));
+            }
+        }
+    }
+    Ok(DrillReport {
+        snapshot: snapshot.display().to_string(),
+        encrypted,
+        integrity,
+        snapshot_counts,
+        live_counts,
+        problems,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dir(label: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!(
+            "dbs-snapshot-test-{label}-{}-{}",
+            std::process::id(),
+            jiff::Timestamp::now().as_nanosecond()
+        ));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn make_db(path: &Path, items: u32) {
+        let c = Connection::open(path).unwrap();
+        c.execute_batch(
+            "CREATE TABLE sources(id); CREATE TABLE items(id); CREATE TABLE item_revisions(id);",
+        )
+        .unwrap();
+        for i in 0..items {
+            c.execute("INSERT INTO items VALUES (?1)", [i]).unwrap();
+        }
+        c.execute("INSERT INTO sources VALUES (1)", []).unwrap();
+    }
+
+    #[test]
+    fn names_sort_chronologically_and_flag_encryption() {
+        let a = snapshot_name("2026-01-02T03:04:05Z".parse().unwrap(), false);
+        let b = snapshot_name("2026-01-02T03:04:06Z".parse().unwrap(), true);
+        assert_eq!(a, "dbs-20260102T030405Z.db");
+        assert_eq!(b, "dbs-20260102T030406Z.db.enc");
+        assert!(a < b);
+    }
+
+    #[test]
+    fn rotate_keeps_newest_and_ignores_foreign_files() {
+        let d = dir("rotate");
+        for n in ["dbs-1.db", "dbs-2.db.enc", "dbs-3.db", "notes.txt"] {
+            std::fs::write(d.join(n), "x").unwrap();
+        }
+        let removed = rotate(&d, 2).unwrap();
+        assert_eq!(removed, vec![d.join("dbs-1.db")]);
+        assert_eq!(list_snapshots(&d).unwrap().len(), 2);
+        assert!(d.join("notes.txt").exists());
+        assert!(rotate(&d, 0).unwrap().len() == 1, "keep 0 still keeps one");
+        assert!(list_snapshots(&d.join("missing")).unwrap().is_empty());
+    }
+
+    #[test]
+    fn take_writes_encrypts_and_rotates() {
+        let d = dir("take");
+        std::fs::write(d.join("dbs-0.db"), "old").unwrap();
+        let out = take(&d, 1, Some("pw"), |p| {
+            make_db(p, 2);
+            Ok(1)
+        })
+        .unwrap();
+        assert!(out.path.to_string_lossy().ends_with(".db.enc"));
+        assert_eq!(out.removed, 1);
+        assert_eq!(list_snapshots(&d).unwrap(), vec![out.path.clone()]);
+        assert!(restore_drill(&out.path, Some("pw"), None).unwrap().ok());
+    }
+
+    #[test]
+    fn drill_passes_fresh_plain_and_encrypted_snapshots() {
+        let d = dir("pass");
+        let live = d.join("live.db");
+        make_db(&live, 3);
+        let snap = d.join("dbs-a.db");
+        std::fs::copy(&live, &snap).unwrap();
+        let r = restore_drill(&snap, None, Some(&live)).unwrap();
+        assert!(r.ok(), "{:?}", r.problems);
+        assert_eq!(r.snapshot_counts.items, 3);
+
+        let enc = d.join("dbs-a.db.enc");
+        encrypt_and_remove(&snap, &enc, "pw").unwrap();
+        assert!(!snap.exists());
+        let r = restore_drill(&enc, Some("pw"), Some(&live)).unwrap();
+        assert!(r.ok() && r.encrypted);
+    }
+
+    #[test]
+    fn drill_fails_on_corruption_wrong_passphrase_and_lost_rows() {
+        let d = dir("fail");
+        let live = d.join("live.db");
+        make_db(&live, 3);
+        let snap = d.join("dbs-a.db");
+        std::fs::copy(&live, &snap).unwrap();
+
+        let mut bytes = std::fs::read(&snap).unwrap();
+        bytes[..64].fill(0xAB);
+        let bad = d.join("dbs-bad.db");
+        std::fs::write(&bad, bytes).unwrap();
+        assert!(restore_drill(&bad, None, Some(&live)).is_err());
+
+        let enc = d.join("dbs-a.db.enc");
+        encrypt_and_remove(&snap, &enc, "pw").unwrap();
+        assert!(restore_drill(&enc, Some("nope"), None).is_err());
+        assert!(restore_drill(&enc, None, None).is_err());
+        let mut tampered = std::fs::read(&enc).unwrap();
+        let mid = tampered.len() / 2;
+        tampered[mid] ^= 0xFF;
+        std::fs::write(&enc, tampered).unwrap();
+        assert!(restore_drill(&enc, Some("pw"), None).is_err());
+
+        let small = d.join("small.db");
+        make_db(&small, 1);
+        let r = restore_drill(&live, None, Some(&small)).unwrap();
+        assert!(!r.ok());
+        assert!(r.problems[0].contains("items"));
+    }
+}
