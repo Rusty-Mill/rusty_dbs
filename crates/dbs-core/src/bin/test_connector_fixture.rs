@@ -40,6 +40,7 @@
 //! - `run canary <n> <bad> [sweep]` — `n` items, the first `bad` without a
 //!   `title`, optionally a `ReconcileMarker` naming only the good ones, a `Checkpoint`, then `Done::Ok`.
 //! - `run flood` — writes items forever (a runaway connector).
+//! - `run bad-utf8` — writes a line holding invalid UTF-8.
 //! - `run env` — writes `Done::Ok`, but only when no `CARGO*` variable
 //!   leaked into its environment (otherwise it writes no terminal line).
 //! - `run hang` — writes one `Item`, flushes, then sleeps well past any
@@ -174,6 +175,11 @@ fn run_fixture(args: &mut dyn Iterator<Item = String>) {
         "flood" => loop {
             write_line(&item("flood", serde_json::json!({})));
         },
+        "bad-utf8" => {
+            let mut out = std::io::stdout();
+            let _ = out.write_all(b"{\"line\":\"done\",\"status\":\"\xff\"}\n");
+            let _ = out.flush();
+        }
         "env" => {
             if !std::env::vars().any(|(k, _)| k.starts_with("CARGO")) {
                 write_line(&WireLine::Done(WireOutcome::Ok));

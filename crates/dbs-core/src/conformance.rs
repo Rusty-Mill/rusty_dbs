@@ -219,7 +219,8 @@ fn read_bounded_line(reader: &mut impl BufRead) -> Result<Option<String>, String
     if buf.len() as u64 > MAX_LINE_BYTES {
         return Err(format!("line longer than {MAX_LINE_BYTES} bytes"));
     }
-    Ok(Some(String::from_utf8_lossy(&buf).trim_end().to_string()))
+    let line = String::from_utf8(buf).map_err(|_| "output is not valid UTF-8".to_string())?;
+    Ok(Some(line.trim_end().to_string()))
 }
 
 /// Spawns the connector with a scrubbed environment, optionally writes a
