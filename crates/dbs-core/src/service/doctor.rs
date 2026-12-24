@@ -51,11 +51,22 @@ fn session_mtime(path: &std::path::Path) -> Option<std::time::SystemTime> {
 
 /// Warns when the session at `path` was last modified more than [`SESSION_MAX_AGE_DAYS`] ago;
 /// `None` when it is fresh or unreadable (the secrets check owns "missing").
-fn session_age_check(source: &str, key: &str, path: &std::path::Path) -> Option<DoctorCheck> {
+fn session_age_check(
+    source: &str,
+    key: &str,
+    path: &std::path::Path,
+    capturable: bool,
+) -> Option<DoctorCheck> {
     let age = std::time::SystemTime::now()
         .duration_since(session_mtime(path)?)
         .ok()?;
     let days = age.as_secs() / 86_400;
+    // `dbs capture` only refreshes the connector's own capture secret.
+    let fix = if capturable {
+        format!("refresh with `dbs capture {source}`")
+    } else {
+        format!("re-export a fresh cookies/session file and update {key}")
+    };
     (days >= SESSION_MAX_AGE_DAYS).then(|| DoctorCheck {
         name: format!("source.{source}.session_age"),
         status: "warn".to_string(),
@@ -63,13 +74,12 @@ fn session_age_check(source: &str, key: &str, path: &std::path::Path) -> Option<
             // A profile directory's mtime is browser activity, not login age.
             format!(
                 "{key}: no profile activity for {days} days (>= {SESSION_MAX_AGE_DAYS}); this is \
-                 approximate activity age, not the login's true age \u{2014} if backups fail, \
-                 refresh with `dbs capture {source}`"
+                 approximate activity age, not the login's true age \u{2014} if backups fail, {fix}"
             )
         } else {
             format!(
                 "{key} is {days} days old (>= {SESSION_MAX_AGE_DAYS}) \u{2014} it may have \
-                 expired; refresh with `dbs capture {source}`"
+                 expired; {fix}"
             )
         },
     })
@@ -201,7 +211,14 @@ impl<'a> BackupService<'a> {
                 let Some(path) = secret_store.and_then(|s| s.get(key.as_str())) else {
                     continue;
                 };
-                if let Some(check) = session_age_check(name, key, std::path::Path::new(path)) {
+                let capturable = rc
+                    .handshake
+                    .auth_capture
+                    .as_ref()
+                    .is_some_and(|c| c.secret_key == *key);
+                if let Some(check) =
+                    session_age_check(name, key, std::path::Path::new(path), capturable)
+                {
                     checks.push(check);
                 }
             }
@@ -597,7 +614,8 @@ mod tests {
 
     #[test]
     fn an_old_session_file_warns_with_the_capture_command() {
-        let check = session_age_check("my-reddit", "REDDIT_COOKIES_FILE", &aged_file(45)).unwrap();
+        let check =
+            session_age_check("my-reddit", "REDDIT_COOKIES_FILE", &aged_file(45), true).unwrap();
         assert_eq!(check.status, "warn");
         assert!(
             check.detail.contains("dbs capture my-reddit"),
@@ -610,18 +628,30 @@ mod tests {
     fn a_session_dir_warning_says_it_is_approximate_activity_age() {
         let file = aged_file(45);
         let dir = file.parent().unwrap();
-        let check = session_age_check("my-reddit", "REDDIT_SESSION_DIR", dir).unwrap();
+        let check = session_age_check("my-reddit", "REDDIT_SESSION_DIR", dir, true).unwrap();
         assert!(check.detail.contains("approximate"), "{}", check.detail);
         assert!(check.detail.contains("not the login"), "{}", check.detail);
     }
 
     #[test]
+    fn a_session_the_connector_cannot_capture_gets_manual_refresh_advice() {
+        let check = session_age_check("u", "UDEMY_COOKIES_FILE", &aged_file(45), false).unwrap();
+        assert!(!check.detail.contains("dbs capture"), "{}", check.detail);
+        assert!(
+            check.detail.contains("UDEMY_COOKIES_FILE"),
+            "{}",
+            check.detail
+        );
+    }
+
+    #[test]
     fn a_fresh_or_missing_session_file_does_not_warn() {
-        assert!(session_age_check("s", "K_COOKIES_FILE", &aged_file(1)).is_none());
+        assert!(session_age_check("s", "K_COOKIES_FILE", &aged_file(1), true).is_none());
         assert!(session_age_check(
             "s",
             "K_COOKIES_FILE",
-            std::path::Path::new("/nonexistent/x")
+            std::path::Path::new("/nonexistent/x"),
+            true
         )
         .is_none());
     }
