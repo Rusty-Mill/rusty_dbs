@@ -33,19 +33,25 @@ impl SqliteStorage {
         runs.into_iter()
             .map(|(sid, name, run_id, finished_at)| {
                 let changes = self.run_revisions(run_id)?;
-                // Live items as of just before this run, rebuilt from
-                // revisions so later or in-flight runs cannot skew it.
-                let live_before: i64 = self
+                // Live items just before this run: today's live count with
+                // this run's own transitions undone. Independent of revision
+                // retention (pruning keeps the newest revisions, which are
+                // this run's), and of historical tombstones.
+                let live_now: i64 = self
                     .conn
                     .query_row(
-                        "SELECT COUNT(*) FROM items i WHERE i.source_id = ?1 AND COALESCE(\
-                         (SELECT change_kind FROM item_revisions \
-                          WHERE item_id = i.id AND captured_run_id < ?2 \
-                          ORDER BY revision DESC LIMIT 1), 'deleted') != 'deleted'",
-                        params![sid, run_id],
+                        "SELECT COUNT(*) FROM items WHERE source_id = ?1 AND deleted = 0",
+                        params![sid],
                         |r| r.get(0),
                     )
-                    .map_err(|e| storage_err("failed to count prior live items", e))?;
+                    .map_err(|e| storage_err("failed to count live items", e))?;
+                let n = |kind: &str, min_rev: i64| {
+                    changes
+                        .iter()
+                        .filter(|c| c.kind == kind && c.revision > min_rev)
+                        .count() as i64
+                };
+                let live_before = live_now - n("created", 0) - n("undeleted", 0) + n("deleted", 1);
                 Ok(RunChanges {
                     source: name,
                     run_id,

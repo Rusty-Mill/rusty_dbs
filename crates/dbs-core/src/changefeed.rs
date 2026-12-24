@@ -32,7 +32,8 @@ pub struct RunChanges {
     pub source: String,
     pub run_id: i64,
     pub finished_at: Option<String>,
-    /// Live items the source held just before this run.
+    /// Live items the source held just before this run (approximate if a
+    /// newer run is in flight).
     pub known_before: u64,
     pub changes: Vec<RawChange>,
 }
