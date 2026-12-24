@@ -92,6 +92,7 @@ fn write_handshake(connector: &dyn Connector) {
         "export_profile": connector.export_profile(),
         "auth_capture": connector.auth_capture(),
         "volatile_fields": connector.volatile_fields(),
+        "required_fields": connector.required_fields(),
         "pip_requirements": connector.pip_requirements(),
         "needs_playwright_browser": connector.needs_playwright_browser(),
         "config_schema": connector.config_schema(),

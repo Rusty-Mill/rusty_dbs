@@ -6,6 +6,7 @@
 //! full capability inventory and round-1 scope decisions.
 
 pub mod browser_profile;
+pub mod canary;
 pub mod cancel;
 pub mod capabilities;
 pub mod config;
@@ -75,8 +76,9 @@ pub use restore::{
     ArchiveIntegrity,
 };
 pub use run_stream::{
-    run_connector_subprocess, run_connector_subprocess_with_progress, SubprocessRunner,
-    WireErrorKind, WireLine, WireOutcome, WireRunContext,
+    run_connector_subprocess, run_connector_subprocess_canary,
+    run_connector_subprocess_with_progress, SubprocessRunner, WireErrorKind, WireLine, WireOutcome,
+    WireRunContext,
 };
 pub use secrets::Secrets;
 pub use service::{ConnectorRunOutcome, ConnectorRunner, UnimplementedRunner};

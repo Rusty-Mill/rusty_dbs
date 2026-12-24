@@ -72,6 +72,7 @@ pub(super) fn run_status_str(status: RunStatus) -> &'static str {
         RunStatus::Failed => "failed",
         RunStatus::Skipped => "skipped",
         RunStatus::Interrupted => "interrupted",
+        RunStatus::Suspect => "suspect",
     }
 }
 

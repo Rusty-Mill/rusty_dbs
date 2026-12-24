@@ -23,6 +23,7 @@ fn fake_rc(type_: &str, pip: &[&str], playwright: bool) -> RegisteredConnector {
             export_profile: None,
             auth_capture: None,
             volatile_fields: Vec::new(),
+            required_fields: Vec::new(),
             pip_requirements: pip.iter().map(|s| s.to_string()).collect(),
             needs_playwright_browser: playwright,
             config_schema: Value::Null,

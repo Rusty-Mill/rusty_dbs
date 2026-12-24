@@ -228,6 +228,9 @@ pub enum RunStatus {
     Failed,
     Skipped,
     Interrupted,
+    /// Finished, but too many items missed a required field (schema
+    /// drift, see [`crate::canary`]): the cursor was held back.
+    Suspect,
 }
 
 /// Outcome of one source backup. Plain data; no rendering, JSON-friendly

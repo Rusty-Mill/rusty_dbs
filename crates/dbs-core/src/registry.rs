@@ -221,6 +221,11 @@ pub struct Handshake {
     /// handshake until now). Empty for a connector that declares none.
     #[serde(default)]
     pub volatile_fields: Vec<String>,
+    /// Fields every healthy item carries (`title`/`url`/`body`, or a
+    /// dotted path into `raw`); the schema-drift canary flags a run where
+    /// too many items miss one. Empty (the default) disables the canary.
+    #[serde(default)]
+    pub required_fields: Vec<String>,
     /// `pip install` package specs this connector needs before it can
     /// run (issue #83's in-UI dependency-install job) — empty when it
     /// has none beyond the base install.
@@ -582,6 +587,7 @@ mod tests {
             export_profile: None,
             auth_capture: None,
             volatile_fields: Vec::new(),
+            required_fields: Vec::new(),
             pip_requirements: Vec::new(),
             needs_playwright_browser: false,
             config_schema: serde_json::Value::Null,
@@ -606,6 +612,7 @@ mod tests {
             export_profile: None,
             auth_capture: None,
             volatile_fields: Vec::new(),
+            required_fields: Vec::new(),
             pip_requirements: Vec::new(),
             needs_playwright_browser: false,
             config_schema: serde_json::Value::Null,
@@ -630,6 +637,7 @@ mod tests {
             export_profile: None,
             auth_capture: None,
             volatile_fields: Vec::new(),
+            required_fields: Vec::new(),
             pip_requirements: Vec::new(),
             needs_playwright_browser: false,
             config_schema: serde_json::Value::Null,
@@ -658,6 +666,7 @@ mod tests {
             export_profile: None,
             auth_capture: None,
             volatile_fields: Vec::new(),
+            required_fields: Vec::new(),
             pip_requirements: Vec::new(),
             needs_playwright_browser: false,
             config_schema: serde_json::Value::Null,
@@ -683,6 +692,7 @@ mod tests {
                 export_profile: None,
                 auth_capture: None,
                 volatile_fields: Vec::new(),
+                required_fields: Vec::new(),
                 pip_requirements: Vec::new(),
                 needs_playwright_browser: false,
                 config_schema: serde_json::Value::Null,

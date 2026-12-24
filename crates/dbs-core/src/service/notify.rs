@@ -12,6 +12,7 @@ pub(super) fn notify_status_label(status: RunStatus) -> &'static str {
         RunStatus::Failed => "failed",
         RunStatus::Skipped => "skipped",
         RunStatus::Interrupted => "interrupted",
+        RunStatus::Suspect => "suspect",
     }
 }
 
@@ -34,7 +35,12 @@ impl<'a> BackupService<'a> {
         }
         let bad: Vec<&RunResult> = results
             .iter()
-            .filter(|r| matches!(r.status, RunStatus::Failed | RunStatus::Partial))
+            .filter(|r| {
+                matches!(
+                    r.status,
+                    RunStatus::Failed | RunStatus::Partial | RunStatus::Suspect
+                )
+            })
             .collect();
         let warned: Vec<&RunResult> = results
             .iter()
@@ -57,7 +63,10 @@ impl<'a> BackupService<'a> {
                 "\u{2022} {}: {} \u{2014} {}",
                 r.source,
                 notify_status_label(r.status),
-                r.error.as_deref().unwrap_or("no error detail")
+                r.error
+                    .as_deref()
+                    .or_else(|| r.warnings.first().map(String::as_str))
+                    .unwrap_or("no error detail")
             ));
         }
         for r in &warned {

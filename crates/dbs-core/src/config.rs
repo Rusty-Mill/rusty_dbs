@@ -159,6 +159,8 @@ pub struct Config {
     pub http_rate_limit_per_min: u32,
     pub batch_max: u32,
     pub sweep_safety_fraction: f64,
+    /// Schema-drift canary limits (`canary_threshold`, `canary_min_items`).
+    pub canary: crate::canary::Canary,
     /// Worker pool size for `backup --all` (CLI `--parallel` overrides).
     pub parallel: u32,
     pub sources: HashMap<String, SourceConfig>,
@@ -537,6 +539,27 @@ pub fn load_config(path: &Path) -> Result<Config, DbsError> {
         .transpose()?
         .unwrap_or_default();
 
+    let canary = crate::canary::Canary {
+        threshold: as_f64_or(table_get(&dbs_section, "canary_threshold"), 0.2),
+        min_items: match table_get(&dbs_section, "canary_min_items") {
+            None => 20,
+            Some(v) => v
+                .as_integer()
+                .and_then(|n| u64::try_from(n).ok())
+                .ok_or_else(|| {
+                    DbsError::Config(format!(
+                        "canary_min_items must be a non-negative integer, not {v}"
+                    ))
+                })?,
+        },
+    };
+    if !(0.0..=1.0).contains(&canary.threshold) {
+        return Err(DbsError::Config(format!(
+            "canary_threshold must be between 0 and 1, not {}",
+            canary.threshold
+        )));
+    }
+
     let resolved_path = path
         .canonicalize()
         .map_err(|e| DbsError::Config(format!("failed to resolve {}: {e}", path.display())))?;
@@ -569,6 +592,7 @@ pub fn load_config(path: &Path) -> Result<Config, DbsError> {
         http_rate_limit_per_min: as_u32_or(table_get(&dbs_section, "http_rate_limit_per_min"), 120),
         batch_max: as_u32_or(table_get(&dbs_section, "batch_max"), 500),
         sweep_safety_fraction: as_f64_or(table_get(&dbs_section, "sweep_safety_fraction"), 0.5),
+        canary,
         parallel: as_u32_or(table_get(&dbs_section, "parallel"), 1),
         sources,
         connectors,
@@ -721,6 +745,19 @@ database = \"dbs.sqlite3\"
         );
         let err = load_config(&file.path).unwrap_err();
         assert!(matches!(err, DbsError::Config(_)));
+    }
+
+    #[test]
+    fn load_config_rejects_out_of_range_canary_threshold() {
+        for bad in ["1.1", "-0.1", "nan"] {
+            let file = write_temp_toml(&format!("[dbs]\ncanary_threshold = {bad}\n"));
+            let err = load_config(&file.path).unwrap_err();
+            assert!(matches!(err, DbsError::Config(_)), "{bad}");
+        }
+        let neg = write_temp_toml("[dbs]\ncanary_min_items = -1\n");
+        assert!(load_config(&neg.path).is_err());
+        let ok = write_temp_toml("[dbs]\ncanary_threshold = 1.0\n");
+        assert!(load_config(&ok.path).is_ok());
     }
 
     #[test]
