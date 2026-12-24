@@ -26,6 +26,7 @@ pub(super) fn cmd_export(
     since_updated: Option<String>,
     until_updated: Option<String>,
     include_deleted: bool,
+    changed_since_last: bool,
     include_revisions: bool,
     no_raw: bool,
     wiki_grouping: String,
@@ -75,7 +76,27 @@ pub(super) fn cmd_export(
             return CONFIG_ERROR_EXIT_CODE;
         }
     };
+    if changed_since_last && dbs_core::is_snapshot_format(&format) {
+        eprintln!("--changed-since-last does not apply to the snapshot format {format:?}");
+        return CONFIG_ERROR_EXIT_CODE;
+    }
+    // Cursor taken at run start and saved only after a successful write.
+    let run_start = jiff::Timestamp::now();
+    let cursor_path = config_path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join(dbs_core::export_cursor::CURSOR_FILENAME);
+    let cursor_key = out.display().to_string();
+    let changed_since = if changed_since_last {
+        match dbs_core::export_cursor::load_cursor(&cursor_path, &cursor_key) {
+            Ok(c) => c,
+            Err(e) => return report_config_error(&e),
+        }
+    } else {
+        None
+    };
     let query = ExportQuery {
+        changed_since,
         sources: if source.is_empty() {
             None
         } else {
@@ -117,6 +138,12 @@ pub(super) fn cmd_export(
         Ok(r) => r,
         Err(e) => return report_config_error(&e),
     };
+
+    if changed_since_last {
+        if let Err(e) = dbs_core::export_cursor::save_cursor(&cursor_path, &cursor_key, run_start) {
+            return report_config_error(&e);
+        }
+    }
 
     let media = result
         .extra

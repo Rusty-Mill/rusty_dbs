@@ -165,6 +165,10 @@ impl<'a> BackupService<'a> {
             })
             .collect();
         manifest.insert(
+            "export_schema_version".to_string(),
+            serde_json::Value::from(crate::export::EXPORT_SCHEMA_VERSION),
+        );
+        manifest.insert(
             "connector_schema_versions".to_string(),
             serde_json::Value::Object(connector_schema_versions),
         );

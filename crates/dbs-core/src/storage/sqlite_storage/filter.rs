@@ -56,7 +56,12 @@ pub(super) fn build_filter(query: &ExportQuery) -> (String, Vec<SqlValue>) {
         clauses.push("i.item_updated_at <= ?".to_string());
         params.push(SqlValue::Text(iso_z(until_updated)));
     }
-    if !query.include_deleted {
+    if let Some(changed) = query.changed_since {
+        // Soft-deletes bump `last_changed_at`, so tombstones fall out of
+        // this one clause; no `deleted = 0` filter on this path.
+        clauses.push("i.last_changed_at >= ?".to_string());
+        params.push(SqlValue::Text(iso_z(changed)));
+    } else if !query.include_deleted {
         clauses.push("i.deleted = 0".to_string());
     }
     (clauses.join(" AND "), params)

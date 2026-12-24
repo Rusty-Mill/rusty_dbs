@@ -16,6 +16,7 @@ pub mod crypto;
 pub mod engine;
 pub mod errors;
 pub mod export;
+pub mod export_cursor;
 pub mod export_profile;
 pub mod hashing;
 pub mod http;
@@ -50,8 +51,9 @@ pub use crypto::{
 pub use engine::commit_checkpoint;
 pub use errors::{BackupRunError, ConnectorError, ConnectorLoadError, DbsError};
 pub use export::{
-    available_formats, get_exporter, ArchiveExporter, CsvExporter, ExportResult, ExportSource,
-    Exporter, JsonExporter, MarkdownExporter, NdjsonExporter, ObsidianExporter, WikiExporter,
+    available_formats, get_exporter, is_snapshot_format, ArchiveExporter, BookmarksExporter,
+    CsvExporter, ExportResult, ExportSource, Exporter, HtmlExporter, JsonExporter,
+    MarkdownExporter, NdjsonExporter, ObsidianExporter, OpmlExporter, WikiExporter,
 };
 pub use export_profile::{
     axis_label, group_values, raw_value, resolve_export_profile, ExportProfile,
