@@ -57,6 +57,7 @@ pub(super) fn test_config(sources: HashMap<String, SourceConfig>) -> Config {
         sweep_safety_fraction: 0.5,
         canary: Default::default(),
         parallel: 1,
+        snapshot: Default::default(),
         sources,
         connectors: HashMap::new(),
         connectors_dir: None,
