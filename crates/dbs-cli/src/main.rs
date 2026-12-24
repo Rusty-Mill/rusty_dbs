@@ -509,7 +509,19 @@ enum ConnectorsCommand {
     },
 }
 
+/// Runs the CLI on a thread with a roomy stack: `run`'s command match is
+/// large enough that Windows' 1 MiB main-thread stack overflows.
 fn main() {
+    let code = std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(run)
+        .ok()
+        .and_then(|h| h.join().ok())
+        .unwrap_or(1);
+    std::process::exit(code);
+}
+
+fn run() -> i32 {
     let cli = Cli::parse();
     let code = match cli.command {
         Command::Init { force } => cmd_init(&cli.config, force),
@@ -699,7 +711,7 @@ fn main() {
         Command::Research(sub) => research::run(sub, &cli.config),
         Command::Version => cmd_version(),
     };
-    std::process::exit(code);
+    code
 }
 
 /// Mirrors the reference's `init` command: writes the config template
