@@ -339,10 +339,11 @@ pub fn run_connector_subprocess_canary(
             while !stop_for_thread.load(std::sync::atomic::Ordering::Relaxed) {
                 if cancel.cancelled() {
                     let _ = crate::sync::lock(&child).kill();
-                    return;
+                    return true;
                 }
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
+            false
         });
         (handle, stop)
     });
@@ -357,13 +358,15 @@ pub fn run_connector_subprocess_canary(
     let mut handshake_line = String::new();
     let handshake_read = reader.read_line(&mut handshake_line);
     if !matches!(handshake_read, Ok(n) if n > 0) {
-        if let Some((handle, stop)) = killer {
+        // Only a kill by the cancel watcher makes this a stop: a child or
+        // protocol failure that preceded a late cancel keeps its error.
+        let killed_by_cancel = killer.is_some_and(|(handle, stop)| {
             stop.store(true, std::sync::atomic::Ordering::Relaxed);
-            let _ = handle.join();
-        }
+            handle.join().unwrap_or(false)
+        });
         // Cancelled (or out of time budget) before the handshake: a stop,
         // not a connector failure — nothing was fetched or committed.
-        if cancel.is_some_and(|c| c.cancelled()) {
+        if killed_by_cancel {
             let mut child = crate::sync::lock(&child);
             let _ = child.kill();
             let _ = child.wait();
