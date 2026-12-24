@@ -217,7 +217,7 @@ fn limit_rotates_through_never_checked_links_first() {
 }
 
 #[test]
-fn offline_run_aborts_without_striking_anything() {
+fn offline_run_reports_the_network_down_without_striking_anything() {
     let urls: Vec<String> = (0..6).map(|i| format!("https://h{i}.example/")).collect();
     let refs: Vec<&str> = urls.iter().map(String::as_str).collect();
     let mut s = storage_with(&refs);
@@ -228,9 +228,91 @@ fn offline_run_aborts_without_striking_anything() {
     };
     let mut f = Fake(vec![("https://".into(), down)], vec![]);
     let r = run(&mut s, &mut f, "2026-01-01T00:00:00Z");
-    assert!(r.aborted_offline && r.checked.is_empty());
-    assert_eq!(f.1.len(), NETWORK_DOWN_AFTER);
-    assert_eq!(s.links_due("9999-01-01T00:00:00Z", 100).unwrap().len(), 6);
+    assert!(r.aborted_offline);
+    assert!(r
+        .checked
+        .iter()
+        .all(|c| c.probe.state == LinkState::Unknown && c.fail_count == 0));
+    assert_eq!(r.checked.len(), 6);
+}
+
+fn dns_down() -> LinkProbe {
+    LinkProbe {
+        state: LinkState::Dead,
+        status: None,
+        error: Some("dns error".into()),
+    }
+}
+
+/// Regression: five dead domains at the head of the due order used to abort
+/// every run before anything was recorded, stalling the rotation for good.
+#[test]
+fn dead_hosts_at_the_head_of_the_queue_do_not_stall_the_rotation() {
+    let mut urls: Vec<String> = (0..5).map(|i| format!("https://dead{i}.example/")).collect();
+    urls.push("https://ok.example/".into());
+    let refs: Vec<&str> = urls.iter().map(String::as_str).collect();
+    let mut s = storage_with(&refs);
+    let mut f = Fake(vec![("https://dead".into(), dns_down())], vec![]);
+    let o = Options { limit: 5, ..opts() };
+
+    // A batch of nothing but dead hosts: no strike, but they count as checked.
+    let now: Timestamp = "2026-01-01T00:00:00Z".parse().unwrap();
+    let r = check_links(&mut s, &mut f, &o, now).unwrap();
+    assert!(r.aborted_offline && r.checked.iter().all(|c| c.fail_count == 0));
+    let later: Timestamp = "2026-01-01T01:00:00Z".parse().unwrap();
+    let r = check_links(&mut s, &mut f, &o, later).unwrap();
+    assert!(r.checked[0].url.contains("ok."), "rotation moved on");
+
+    // In a batch with a live host they are confirmed dead and rot.
+    for day in ["10", "20"] {
+        run(&mut s, &mut f, &format!("2026-01-{day}T00:00:00Z"));
+    }
+    assert_eq!(rotted_count(&s), 5);
+}
+
+#[test]
+fn failures_during_a_passing_outage_are_probed_again_before_striking() {
+    /// Down for the first `0` probes, then up.
+    struct Flapping(usize);
+    impl Prober for Flapping {
+        fn probe(&mut self, _: &Url) -> LinkProbe {
+            if self.0 == 0 {
+                return LinkProbe::from_status(200);
+            }
+            self.0 -= 1;
+            dns_down()
+        }
+    }
+    let urls: Vec<String> = (0..7).map(|i| format!("https://h{i}.example/")).collect();
+    let refs: Vec<&str> = urls.iter().map(String::as_str).collect();
+    let mut s = storage_with(&refs);
+    let now: Timestamp = "2026-01-01T00:00:00Z".parse().unwrap();
+    let r = check_links(&mut s, &mut Flapping(6), &opts(), now).unwrap();
+    assert!(!r.aborted_offline);
+    assert_eq!(r.checked.len(), 7);
+    assert!(r.checked.iter().all(|c| c.fail_count == 0));
+}
+
+#[test]
+fn dns_failures_are_strikes_but_tls_failures_are_not() {
+    let lookup: Lookup = Arc::new(|_| Err(io::Error::other("no such host")));
+    let mut p =
+        HttpProbe::with_lookup(Duration::from_secs(5), Duration::ZERO, vec![], lookup).unwrap();
+    let got = p.probe(&url("http://gone.example/"));
+    assert!(got.connect_failure(), "{got:?}");
+
+    // A server that answers the TLS handshake with plain text.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        let (mut c, _) = listener.accept().unwrap();
+        let mut hello = [0u8; 1024];
+        let _ = io::Read::read(&mut c, &mut hello);
+        let _ = io::Write::write_all(&mut c, b"HTTP/1.1 400 Bad Request\r\n\r\n");
+    });
+    let mut p = HttpProbe::new(Duration::from_secs(5), Duration::ZERO, vec![]).unwrap();
+    let got = p.probe(&url(&format!("https://{addr}/")));
+    assert_eq!(got.state, LinkState::Unknown, "{got:?}");
 }
 
 #[test]

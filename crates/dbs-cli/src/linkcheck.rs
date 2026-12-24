@@ -18,8 +18,8 @@ pub(super) struct CheckLinksArgs {
 }
 
 /// Checks the next batch of due links; with `--snapshot-dir`, clips each
-/// newly rotted page. Exit 0 normally, 1 when the run stopped because the
-/// network looks down, 4 on a config/argument problem.
+/// newly rotted page. Exit 0 normally, 1 when the network looks
+/// down, 4 on a config/argument problem.
 /// `inline(never)`: see `cmd_check_freshness` (Windows main-stack limit).
 #[inline(never)]
 pub(super) fn cmd_check_links(config_path: &Path, args: CheckLinksArgs) -> i32 {
@@ -146,6 +146,6 @@ fn print_report(report: &dbs_core::linkcheck::Report, json_out: bool) {
     let rotted = report.checked.iter().filter(|c| c.rotted()).count();
     println!("checked {} link(s), {rotted} rotted", report.checked.len());
     if report.aborted_offline {
-        eprintln!("stopped: several hosts were unreachable in a row; looks like the network is down (nothing recorded for them)");
+        eprintln!("several hosts were unreachable and none answered; looks like the network is down (no strikes recorded for them)");
     }
 }

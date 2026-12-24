@@ -2,9 +2,9 @@
 //! URLs, recorded in `item_health`. Two consecutive definite failures mark an
 //! item rotted (the "two-strike rule"); a success clears the streak.
 //!
-//! Only definite failures (404/410, connect/DNS errors) count as strikes.
-//! Auth walls, rate limits, 5xx and timeouts are `Unknown`: they say nothing
-//! about the page being gone. Private hosts are never contacted.
+//! Only definite failures (404/410, DNS and TCP connect errors) count as
+//! strikes. Auth walls, rate limits, 5xx, TLS errors and timeouts are
+//! `Unknown`: they say nothing about the page being gone. Private hosts are never contacted.
 //! Standalone: nothing here runs during a backup.
 use std::collections::HashMap;
 use std::io;
@@ -25,8 +25,8 @@ use crate::timeutil::iso_z;
 
 /// Consecutive definite failures that make a link "rotted".
 pub const STRIKES: i64 = 2;
-/// Consecutive connect failures (no HTTP answer at all) that abort a run:
-/// more likely we are offline than that many hosts died.
+/// Unconfirmed connect failures left at the end of a run that make it report
+/// the network as down: more likely we are offline than that many hosts died.
 const NETWORK_DOWN_AFTER: usize = 5;
 /// Largest page body read for a snapshot.
 const MAX_BODY: u64 = 5 * 1024 * 1024;
@@ -162,8 +162,8 @@ impl Checked {
 #[derive(Debug, Default, Serialize)]
 pub struct Report {
     pub checked: Vec<Checked>,
-    /// Stopped early because the network looks down; the held results were
-    /// discarded (not recorded) so nothing is struck for our own outage.
+    /// The network looks down: the unconfirmed failures were recorded as
+    /// `Unknown`, so nothing is struck for our own outage.
     pub aborted_offline: bool,
 }
 
@@ -246,10 +246,11 @@ fn private_name(host: &str, extra: &[String]) -> bool {
 /// records every verdict. Request spacing is the prober's job (see
 /// [`HttpProbe`]), since only it sees redirects and fallbacks.
 ///
-/// Connect failures are held until some later link in the run gets an HTTP
-/// answer, which proves we are online; held failures then count as strikes.
-/// Held failures that never get that proof are recorded as `Unknown` (no
-/// strike), and five in a row abort the run without recording them.
+/// Connect failures are held until a later HTTP answer (or, at the end of
+/// the run, one that answered earlier answering again) proves we are online;
+/// the held links are then probed again, so a passing outage cannot strike
+/// them. Without that proof they are recorded as `Unknown` (no strike). Every
+/// link tried is recorded, so dead hosts cannot stall the rotation.
 pub fn check_links(
     store: &mut dyn HealthStore,
     prober: &mut dyn Prober,
@@ -259,33 +260,49 @@ pub fn check_links(
     let due = store.links_due(&iso_z(now - opts.recheck_after), opts.limit)?;
     let stamp = iso_z(now);
     let mut report = Report::default();
-    let mut held: Vec<(DueLink, LinkProbe)> = Vec::new();
+    let mut held: Vec<(DueLink, Url)> = Vec::new();
+    let mut errors: Vec<LinkProbe> = Vec::new();
+    let mut witness: Option<Url> = None;
     for link in due {
-        let probe = match Url::parse(&link.url) {
-            Err(e) => LinkProbe::skipped(&format!("invalid URL: {e}")),
+        let (url, probe) = match Url::parse(&link.url) {
+            Err(e) => (None, LinkProbe::skipped(&format!("invalid URL: {e}"))),
             Ok(url) if is_private_host(&url, &opts.skip_hosts) => {
-                LinkProbe::skipped("private or skipped host")
+                (None, LinkProbe::skipped("private or skipped host"))
             }
-            Ok(url) => prober.probe(&url),
+            Ok(url) => {
+                let probe = prober.probe(&url);
+                (Some(url), probe)
+            }
         };
-        if probe.connect_failure() {
-            held.push((link, probe));
-            if held.len() >= NETWORK_DOWN_AFTER {
-                report.aborted_offline = true;
-                return Ok(report);
+        match url {
+            Some(url) if probe.connect_failure() => {
+                held.push((link, url));
+                errors.push(probe);
+                continue;
             }
-            continue;
-        }
-        if probe.status.is_some() {
-            for (l, p) in held.drain(..) {
-                record(store, &mut report, l, p, &stamp)?;
+            Some(url) if probe.status.is_some() => {
+                errors.clear();
+                for (l, u) in held.drain(..) {
+                    let again = prober.probe(&u);
+                    record(store, &mut report, l, again, &stamp)?;
+                }
+                witness = Some(url);
             }
+            _ => {}
         }
         record(store, &mut report, link, probe, &stamp)?;
     }
-    for (l, mut p) in held {
+    if !held.is_empty() && witness.is_some_and(|u| prober.probe(&u).status.is_some()) {
+        errors.clear();
+        for (l, u) in held.drain(..) {
+            let again = prober.probe(&u);
+            record(store, &mut report, l, again, &stamp)?;
+        }
+    }
+    report.aborted_offline = held.len() >= NETWORK_DOWN_AFTER;
+    for ((l, _), mut p) in held.into_iter().zip(errors) {
         p.state = LinkState::Unknown;
-        p.error = Some("unconfirmed: no HTTP answer from any host in this run".into());
+        p.error = Some("unconfirmed: no HTTP answer from any host to confirm we are online".into());
         record(store, &mut report, l, p, &stamp)?;
     }
     Ok(report)
@@ -533,8 +550,22 @@ fn refused_by_policy(e: &reqwest::Error) -> bool {
     false
 }
 
+/// True for a failed DNS lookup or TCP connect. TLS failures are also
+/// "connect" errors to reqwest, but the host is there. The connector's error
+/// type is private, so it is recognised by its message.
+fn dns_or_tcp_failure(e: &reqwest::Error) -> bool {
+    let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(e);
+    while let Some(c) = cause {
+        if matches!(c.to_string().as_str(), "dns error" | "tcp connect error") {
+            return true;
+        }
+        cause = c.source();
+    }
+    false
+}
+
 fn from_error(e: reqwest::Error) -> LinkProbe {
-    let state = if e.is_connect() && !e.is_timeout() && !refused_by_policy(&e) {
+    let state = if dns_or_tcp_failure(&e) && !e.is_timeout() && !refused_by_policy(&e) {
         LinkState::Dead
     } else {
         LinkState::Unknown
