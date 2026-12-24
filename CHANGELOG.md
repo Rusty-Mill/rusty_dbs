@@ -10,6 +10,12 @@ yet, so everything so far is under Unreleased.
 
 ## [Unreleased]
 
+### Added
+
+- **`dbs schedule --install | --uninstall | --status`** installs a user systemd timer, cron entry or
+  launchd agent running `backup --all --only-due` with absolute paths, `PATH`, the config dir's
+  `.env` and `Persistent=true` (`--time HH:MM`, `--backend`). Plain `dbs schedule` still prints snippets.
+
 ### Removed
 
 - **`dbs-connector-library`** (the read-only reader of a Library SQLite database), replaced by the
