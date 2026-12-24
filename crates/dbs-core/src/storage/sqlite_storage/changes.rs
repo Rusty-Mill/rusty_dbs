@@ -34,9 +34,9 @@ impl SqliteStorage {
             .map(|(sid, name, run_id, finished_at)| {
                 let changes = self.run_revisions(run_id)?;
                 // Live items just before this run: today's live count with
-                // this run's own transitions undone. Independent of revision
-                // retention (pruning keeps the newest revisions, which are
-                // this run's), and of historical tombstones.
+                // this run's own transitions undone. Approximate: exact
+                // unless a newer run is in flight or a first-seen tombstone
+                // was also edited and pruned within this run.
                 let live_now: i64 = self
                     .conn
                     .query_row(
@@ -45,13 +45,23 @@ impl SqliteStorage {
                         |r| r.get(0),
                     )
                     .map_err(|e| storage_err("failed to count live items", e))?;
-                let n = |kind: &str, min_rev: i64| {
-                    changes
-                        .iter()
-                        .filter(|c| c.kind == kind && c.revision > min_rev)
-                        .count() as i64
-                };
-                let live_before = live_now - n("created", 0) - n("undeleted", 0) + n("deleted", 1);
+                // The run's own stored counters survive pruning (retained
+                // revisions may not). A first-seen tombstone is counted as
+                // "deleted" there but was never live, so take those out.
+                let (created, undeleted, deleted): (i64, i64, i64) = self
+                    .conn
+                    .query_row(
+                        "SELECT items_created, items_undeleted, items_deleted \
+                         FROM sync_runs WHERE id = ?1",
+                        params![run_id],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    )
+                    .map_err(|e| storage_err("failed to read run counters", e))?;
+                let tombstones = changes
+                    .iter()
+                    .filter(|c| c.kind == "deleted" && c.revision == 1)
+                    .count() as i64;
+                let live_before = live_now - created - undeleted + deleted - tombstones;
                 Ok(RunChanges {
                     source: name,
                     run_id,

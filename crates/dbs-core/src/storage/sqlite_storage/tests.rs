@@ -1280,7 +1280,7 @@ fn latest_run_changes_reports_edits_and_soft_deletes_of_the_last_run() {
     let r2 = storage.begin_run(src.id, "p", "full", None).unwrap();
     a.content_hash = "h2".to_string();
     a.raw_json = r#"{"body":"new"}"#.to_string();
-    let c = prepared("c", "h1");
+    let mut c = prepared("c", "h1");
     let keep = std::collections::HashSet::from(["a".to_string(), "c".to_string()]);
     storage.upsert_items(src.id, r2, &[a, c], false, 0).unwrap();
     storage
