@@ -61,10 +61,27 @@ fn run(
         .unwrap()
 }
 
+/// `check-freshness` is read-only and never creates the database, so make one.
+fn init_db(dir: &std::path::Path, config_path: &std::path::Path) {
+    let out = run(dir, config_path, &["doctor"]);
+    assert!(dir.join("dbs.sqlite3").exists(), "{out:?}");
+}
+
+#[test]
+fn missing_database_is_a_config_error_and_is_not_created() {
+    let dir = temp_dir("nodb");
+    let config_path = write_config(&dir, "");
+    let out = run(&dir, &config_path, &["check-freshness"]);
+    assert_eq!(out.status.code(), Some(4), "{out:?}");
+    assert!(!dir.join("dbs.sqlite3").exists());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
 fn no_enabled_sources_is_fresh_and_pings() {
     let dir = temp_dir("none");
     let config_path = write_config(&dir, "");
+    init_db(&dir, &config_path);
     let (url, hits) = serve_once();
     let out = run(&dir, &config_path, &["check-freshness", "--ping-url", &url]);
     assert_eq!(out.status.code(), Some(0), "{out:?}");
@@ -79,6 +96,7 @@ fn no_enabled_sources_is_fresh_and_pings() {
 fn never_run_source_exits_one_and_posts_webhook() {
     let dir = temp_dir("never");
     let config_path = write_config(&dir, "[sources.a]\ntype = \"raindrop\"\nenabled = true\n");
+    init_db(&dir, &config_path);
     let (url, hits) = serve_once();
     let out = run(
         &dir,

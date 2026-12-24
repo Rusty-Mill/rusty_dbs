@@ -320,17 +320,18 @@ pub(super) fn cmd_check_freshness(
         Ok(cfg) => cfg,
         Err(e) => return report_config_error(&e),
     };
-    let mut storage = match SqliteStorage::open(&cfg.database_location()) {
+    // Read-only: monitoring must not create, back up or migrate the database.
+    let mut storage = match SqliteStorage::open_readonly(&cfg.database_location()) {
         Ok(s) => s,
         Err(e) => return report_config_error(&e),
     };
-    if let Err(e) = storage.migrate() {
-        return report_config_error(&e);
-    }
     let registry = build_registry(&cfg);
     let runner = SubprocessRunner::new(&cfg);
     let service = BackupService::new(&mut storage, &cfg, &registry, &runner);
-    let verdicts = service.check_freshness(max_age, jiff::Timestamp::now());
+    let verdicts = match service.check_freshness(max_age, jiff::Timestamp::now()) {
+        Ok(v) => v,
+        Err(e) => return report_config_error(&e),
+    };
     let bad: Vec<_> = verdicts.iter().filter(|v| v.is_bad()).cloned().collect();
 
     if json_out {

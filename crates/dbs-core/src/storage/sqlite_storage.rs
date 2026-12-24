@@ -115,6 +115,24 @@ impl SqliteStorage {
         Ok(storage)
     }
 
+    /// Opens an existing database strictly read-only: never creates the
+    /// file, never migrates or backs it up, never touches FTS. For
+    /// monitoring reads (`dbs check-freshness`); any write fails.
+    pub fn open_readonly(path: &str) -> Result<Self, DbsError> {
+        let flags =
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let conn = Connection::open_with_flags(path, flags).map_err(|e| {
+            DbsError::Storage(format!("failed to open database {path:?} read-only: {e}"))
+        })?;
+        conn.pragma_update(None, "busy_timeout", 30_000i64)
+            .map_err(|e| DbsError::Storage(format!("failed to set busy_timeout: {e}")))?;
+        Ok(Self {
+            path: path.to_string(),
+            conn,
+            fts_enabled: false,
+        })
+    }
+
     fn now(&self) -> String {
         iso_z(Timestamp::now())
     }
