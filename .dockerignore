@@ -19,3 +19,4 @@
 **/*.har
 **/exports
 **/captures
+!**/*.rs
