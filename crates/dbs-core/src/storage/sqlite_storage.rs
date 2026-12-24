@@ -58,6 +58,7 @@ use crate::storage::sqlite::open_connection;
 use crate::storage::{BatchResult, ExportQuery, ItemRow, PreparedItem, SourceRecord, Storage};
 use crate::timeutil::{iso_z, parse_iso};
 
+mod changes;
 mod filter;
 mod rows;
 #[cfg(test)]

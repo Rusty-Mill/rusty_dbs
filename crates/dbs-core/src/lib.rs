@@ -9,6 +9,7 @@ pub mod browser_profile;
 pub mod canary;
 pub mod cancel;
 pub mod capabilities;
+pub mod changefeed;
 pub mod config;
 pub mod connector;
 pub mod crypto;

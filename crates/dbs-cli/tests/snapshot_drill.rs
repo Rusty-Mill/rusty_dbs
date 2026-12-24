@@ -117,3 +117,12 @@ fn dry_run_takes_no_snapshot() {
     assert!(snaps(&dir).is_empty());
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn only_due_with_nothing_due_takes_no_snapshot() {
+    let (dir, config) = setup("notdue", "");
+    let out = dbs(&dir, &config, None, &["backup", "--all", "--only-due"]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert!(snaps(&dir).is_empty());
+    std::fs::remove_dir_all(&dir).ok();
+}

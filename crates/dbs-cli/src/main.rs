@@ -48,6 +48,7 @@ mod books;
 mod export;
 mod inspect;
 mod ops;
+mod schedule_install;
 mod serve;
 mod sources;
 
@@ -56,6 +57,7 @@ use books::*;
 use export::*;
 use inspect::*;
 use ops::*;
+use schedule_install::*;
 use serve::*;
 use sources::*;
 
@@ -364,6 +366,21 @@ enum Command {
         #[arg(long = "json")]
         json_out: bool,
     },
+    /// Markdown digest of what each source's last run added, edited and lost upstream.
+    Digest {
+        /// Only this source.
+        #[arg(long)]
+        source: Option<String>,
+        /// Write here instead of stdout.
+        #[arg(long = "out", short = 'o')]
+        out: Option<PathBuf>,
+        /// Max changed lines shown per edited item.
+        #[arg(long = "max-diff-lines", default_value_t = 20)]
+        max_diff_lines: usize,
+        /// Emit JSON.
+        #[arg(long = "json")]
+        json_out: bool,
+    },
     /// Run environment/dependency health checks.
     Doctor {
         /// Emit JSON.
@@ -399,12 +416,8 @@ enum Command {
         #[arg(long = "json")]
         json_out: bool,
     },
-    /// Print a cron/systemd (or Task Scheduler) snippet for unattended runs.
-    Schedule {
-        /// cron preset: daily|hourly.
-        #[arg(long, default_value = "daily")]
-        interval: String,
-    },
+    /// Print a cron/systemd (or Task Scheduler) snippet, or install/remove/inspect a user timer.
+    Schedule(ScheduleArgs),
     /// Run the optional local web UI.
     Serve {
         /// Bind address.
@@ -516,6 +529,29 @@ enum ConnectorsCommand {
         #[arg(value_name = "TYPE")]
         type_: String,
     },
+}
+
+/// Arguments of `dbs schedule`.
+#[derive(clap::Args)]
+pub(crate) struct ScheduleArgs {
+    /// cron preset: daily|hourly.
+    #[arg(long, default_value = "daily")]
+    interval: String,
+    /// Install a user timer (systemd, cron or launchd) running `backup --all --only-due`.
+    #[arg(long, conflicts_with_all = ["uninstall", "status"])]
+    install: bool,
+    /// Remove the installed timer.
+    #[arg(long, conflicts_with = "status")]
+    uninstall: bool,
+    /// Show whether the timer is installed and when it next fires.
+    #[arg(long)]
+    status: bool,
+    /// Time of day (HH:MM, 24h) for --install; minute only when hourly. Default 03:00.
+    #[arg(long, requires = "install")]
+    time: Option<String>,
+    /// Backend: systemd|cron|launchd. Default: launchd on macOS, systemd if available, else cron.
+    #[arg(long)]
+    backend: Option<String>,
 }
 
 /// Runs the CLI on a thread with a roomy stack: `run`'s command match is
@@ -683,6 +719,18 @@ fn run() -> i32 {
             ping_url,
             json_out,
         } => cmd_check_freshness(&cli.config, &max_age, webhook_url, ping_url, json_out),
+        Command::Digest {
+            source,
+            out,
+            max_diff_lines,
+            json_out,
+        } => cmd_digest(
+            &cli.config,
+            source.as_deref(),
+            out.as_deref(),
+            max_diff_lines,
+            json_out,
+        ),
         Command::Doctor { json_out } => cmd_doctor(&cli.config, json_out),
         Command::UpdateYtdlp { dry_run } => cmd_update_ytdlp(dry_run),
         Command::Maintain {
@@ -693,7 +741,7 @@ fn run() -> i32 {
         Command::RestoreDrill { snapshot, json_out } => {
             cmd_restore_drill(&cli.config, snapshot, json_out)
         }
-        Command::Schedule { interval } => cmd_schedule(&cli.config, &interval),
+        Command::Schedule(args) => cmd_schedule_args(&cli.config, args),
         Command::Serve {
             host,
             port,

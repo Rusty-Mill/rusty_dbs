@@ -96,10 +96,16 @@ pub fn list_snapshots(dir: &Path) -> Result<Vec<PathBuf>, DbsError> {
 }
 
 /// Deletes all but the newest `keep` snapshots; returns the removed paths.
-pub fn rotate(dir: &Path, keep: u32) -> Result<Vec<PathBuf>, DbsError> {
+/// `protect` (the snapshot just written) counts toward `keep` but is never
+/// deleted, even if a clock step left older files with later names.
+pub fn rotate(dir: &Path, keep: u32, protect: Option<&Path>) -> Result<Vec<PathBuf>, DbsError> {
     let all = list_snapshots(dir)?;
     let excess = all.len().saturating_sub(keep.max(1) as usize);
-    let doomed: Vec<PathBuf> = all.into_iter().take(excess).collect();
+    let doomed: Vec<PathBuf> = all
+        .into_iter()
+        .filter(|p| Some(p.as_path()) != protect)
+        .take(excess)
+        .collect();
     for path in &doomed {
         std::fs::remove_file(path).map_err(|e| io_err("remove", e))?;
     }
@@ -176,7 +182,7 @@ pub fn take(
         .map_err(|e| io_err("chmod", e))?;
     let path = dir.join(snapshot_name(jiff::Timestamp::now(), passphrase.is_some()));
     std::fs::hard_link(&ready, &path).map_err(|e| io_err("publish", e))?;
-    let removed = rotate(dir, keep)?.len();
+    let removed = rotate(dir, keep, Some(&path))?.len();
     Ok(SnapshotOutcome {
         path,
         bytes,
@@ -362,12 +368,15 @@ mod tests {
         ] {
             std::fs::write(d.join(n), "x").unwrap();
         }
-        let removed = rotate(&d, 2).unwrap();
+        let removed = rotate(&d, 2, None).unwrap();
         assert_eq!(removed, vec![d.join(n1)]);
         assert!(d.join("dbs-archive.db").exists());
         assert_eq!(list_snapshots(&d).unwrap().len(), 2);
         assert!(d.join("notes.txt").exists());
-        assert!(rotate(&d, 0).unwrap().len() == 1, "keep 0 still keeps one");
+        assert!(
+            rotate(&d, 0, None).unwrap().len() == 1,
+            "keep 0 still keeps one"
+        );
         assert!(list_snapshots(&d.join("missing")).unwrap().is_empty());
     }
 
@@ -386,6 +395,20 @@ mod tests {
         assert_eq!(out.removed, 1);
         assert_eq!(list_snapshots(&d).unwrap(), vec![out.path.clone()]);
         assert!(restore_drill(&out.path, Some("pw"), None).unwrap().ok());
+    }
+
+    #[test]
+    fn take_never_rotates_away_the_snapshot_it_just_wrote() {
+        let d = dir("future");
+        let future = d.join("dbs-99990101T000000000Z.db");
+        std::fs::write(&future, "from a skewed clock").unwrap();
+        let out = take(&d, 1, None, |p| {
+            make_db(p, 1);
+            Ok(1)
+        })
+        .unwrap();
+        assert_eq!(list_snapshots(&d).unwrap(), vec![out.path]);
+        assert!(!future.exists());
     }
 
     #[test]

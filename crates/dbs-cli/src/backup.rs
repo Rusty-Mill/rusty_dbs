@@ -155,6 +155,7 @@ pub(super) fn cmd_backup(
     };
     let renderer = Arc::new(ProgressRenderer::new(show_progress));
     let cancel = install_stop_handler(Arc::clone(&renderer), all_sources);
+    let stop_requested = cancel.clone();
 
     if all_sources {
         let opts = BackupAllOptions {
@@ -177,7 +178,11 @@ pub(super) fn cmd_backup(
                     print_run(result);
                 }
                 let code = exit_code(&results);
-                if code == 0 && !dry_run {
+                // A stopped batch is incomplete, and an `--only-due` tick
+                // with nothing due changed nothing: neither should rotate
+                // an older snapshot out.
+                let nothing_due = only_due && results.is_empty();
+                if code == 0 && !dry_run && !nothing_due && !stop_requested.cancelled() {
                     return snapshot_after_backup(config_path, &mut service, &cfg);
                 }
                 code
