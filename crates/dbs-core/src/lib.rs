@@ -11,6 +11,7 @@ pub mod cancel;
 pub mod capabilities;
 pub mod changefeed;
 pub mod config;
+pub mod conformance;
 pub mod connector;
 pub mod crypto;
 pub mod engine;

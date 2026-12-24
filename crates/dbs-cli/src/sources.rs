@@ -363,3 +363,21 @@ pub(super) fn cmd_connectors_describe(config_path: &Path, type_: String) -> i32 
     println!("\nConfig schema: {{}}");
     0
 }
+
+/// `connectors check <bin>`: prints one line per conformance check; exits
+/// 0 when all pass, 1 otherwise.
+pub(super) fn cmd_connectors_check(bin: &Path, run: bool, timeout_secs: u64) -> i32 {
+    let report = dbs_core::conformance::check_binary(
+        bin,
+        &[],
+        run,
+        std::time::Duration::from_secs(timeout_secs),
+    );
+    for c in &report.checks {
+        match &c.failure {
+            None => println!("ok   {}", c.name),
+            Some(why) => println!("FAIL {}: {why}", c.name),
+        }
+    }
+    i32::from(!report.passed())
+}

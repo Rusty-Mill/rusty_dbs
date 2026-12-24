@@ -469,7 +469,7 @@ fn handshake_and_validate(
     Ok(handshake)
 }
 
-fn validate_contract(h: &Handshake) -> Result<(), String> {
+pub(crate) fn validate_contract(h: &Handshake) -> Result<(), String> {
     if !is_valid_connector_type(&h.type_) {
         return Err(format!(
             "connector.type {:?} must match ^[a-z][a-z0-9_]*$",
