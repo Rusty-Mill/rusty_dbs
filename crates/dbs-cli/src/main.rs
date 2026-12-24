@@ -523,7 +523,7 @@ fn main() {
 
 fn run() -> i32 {
     let cli = Cli::parse();
-    let code = match cli.command {
+    match cli.command {
         Command::Init { force } => cmd_init(&cli.config, force),
         Command::Backup {
             source,
@@ -710,8 +710,7 @@ fn run() -> i32 {
         #[cfg(feature = "research")]
         Command::Research(sub) => research::run(sub, &cli.config),
         Command::Version => cmd_version(),
-    };
-    code
+    }
 }
 
 /// Mirrors the reference's `init` command: writes the config template
