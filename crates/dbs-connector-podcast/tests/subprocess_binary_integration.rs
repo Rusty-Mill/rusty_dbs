@@ -49,8 +49,11 @@ fn the_real_binarys_handshake_is_valid_and_matches_the_connector() {
     assert_eq!(report.loaded.len(), 1);
     let rc = &report.loaded[0];
     assert_eq!(rc.type_, "podcast");
-    // No account or token needed — feeds are public.
-    assert!(rc.handshake.secret_keys.is_empty());
+    // No account needed; the only (optional) secret is the private-feed URL list.
+    assert_eq!(
+        rc.handshake.secret_keys,
+        vec!["PODCAST_PRIVATE_FEEDS".to_string()]
+    );
     assert!(rc.handshake.item_kinds.contains(&"episode".to_string()));
     // Rolling-window feeds never get swept (see `src/lib.rs`'s module
     // docstring): full enumeration/deletion detection is deliberately

@@ -190,6 +190,7 @@ mod tests {
             max_media_mb: 0,
             requires_vpn: false,
             keep_revisions: 0,
+            budget: Default::default(),
             export: None,
             options: HashMap::new(),
         }

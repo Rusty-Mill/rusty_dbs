@@ -168,7 +168,7 @@ Snapshots restore items, revisions and cursors as of their timestamp; keep `.env
 
 **Extras** (built with `--workspace`, or one at a time with
 `cargo build -p dbs-connector-<name>`): GitHub (stars/gists), Pinboard, Readwise, Mastodon, Bluesky, Library (ebook inventory),
-Spotify, Pocket Casts, generic Podcast (RSS/Atom + OPML), Vimeo, Udemy,
+Spotify, Pocket Casts, generic feed/Podcast (RSS/Atom/JSON Feed + OPML), Vimeo, Udemy,
 and Skool, plus the non-backup tools `dbs-pipeline` and `dbs-clip`. Each connector's config schema and
 capabilities are inspectable via `dbs connectors describe <type>`; see
 `dbs.toml`'s comments (written by `dbs init`) for a working example of
