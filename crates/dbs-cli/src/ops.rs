@@ -472,81 +472,6 @@ pub(super) fn cmd_schedule(config_path: &Path, interval: &str) -> i32 {
     0
 }
 
-#[cfg(test)]
-mod schedule_tests {
-    //! `render_schedule` takes `windows` as a plain argument (not a
-    //! `cfg!(target_os = ...)` check inside the function) specifically
-    //! so both platform branches are testable in one run, regardless
-    //! of which OS actually built and ran the test binary.
-
-    use super::*;
-
-    #[test]
-    fn linux_daily_prints_cron_systemd_service_and_timer_with_the_config_path() {
-        let out = render_schedule(Path::new("/home/me/dbs.toml"), "daily", false);
-        assert!(out.contains("crontab -e"), "{out}");
-        assert!(
-            out.contains("0 3 * * * dbs --config /home/me/dbs.toml backup --all"),
-            "{out}"
-        );
-        assert!(out.contains("~/.config/systemd/user/dbs.service"), "{out}");
-        assert!(out.contains("Type=oneshot"), "{out}");
-        assert!(
-            out.contains("ExecStart=dbs --config /home/me/dbs.toml backup --all"),
-            "{out}"
-        );
-        assert!(out.contains("~/.config/systemd/user/dbs.timer"), "{out}");
-        assert!(out.contains("OnCalendar=*-*-* 03:00:00"), "{out}");
-        assert!(out.contains("WantedBy=timers.target"), "{out}");
-    }
-
-    #[test]
-    fn linux_hourly_changes_only_the_cron_time() {
-        let out = render_schedule(Path::new("/home/me/dbs.toml"), "hourly", false);
-        assert!(
-            out.contains("0 * * * * dbs --config /home/me/dbs.toml backup --all"),
-            "{out}"
-        );
-        // The systemd timer isn't parameterized by interval, matching
-        // the reference exactly (its own inconsistency, not a bug to
-        // "fix" in the port).
-        assert!(out.contains("OnCalendar=*-*-* 03:00:00"), "{out}");
-    }
-
-    #[test]
-    fn linux_snippet_has_no_windows_content() {
-        let out = render_schedule(Path::new("/home/me/dbs.toml"), "daily", false);
-        assert!(!out.contains("schtasks"), "{out}");
-    }
-
-    #[test]
-    fn windows_daily_prints_a_schtasks_create_command_with_the_config_path() {
-        let out = render_schedule(Path::new(r"C:\Users\me\dbs.toml"), "daily", true);
-        assert!(out.contains("schtasks /Create"), "{out}");
-        assert!(
-            out.contains(r#"/TR "dbs --config C:\Users\me\dbs.toml backup --all""#),
-            "{out}"
-        );
-        assert!(out.contains("/SC DAILY"), "{out}");
-        assert!(out.contains("/ST 03:00"), "{out}");
-        assert!(out.contains("schtasks /Delete"), "{out}");
-    }
-
-    #[test]
-    fn windows_hourly_uses_the_hourly_schedule_flag() {
-        let out = render_schedule(Path::new(r"C:\Users\me\dbs.toml"), "hourly", true);
-        assert!(out.contains("/SC HOURLY"), "{out}");
-        assert!(!out.contains("/SC DAILY"), "{out}");
-    }
-
-    #[test]
-    fn windows_snippet_has_no_cron_or_systemd_content() {
-        let out = render_schedule(Path::new(r"C:\Users\me\dbs.toml"), "daily", true);
-        assert!(!out.contains("crontab"), "{out}");
-        assert!(!out.contains("systemd"), "{out}");
-    }
-}
-
 /// `dbs restore-drill`: exit 0 when the snapshot restores cleanly and matches
 /// the live DB, 3 when it does not, config-error code on unusable input.
 pub(super) fn cmd_restore_drill(
@@ -619,5 +544,80 @@ pub(super) fn cmd_restore_drill(
         0
     } else {
         3
+    }
+}
+
+#[cfg(test)]
+mod schedule_tests {
+    //! `render_schedule` takes `windows` as a plain argument (not a
+    //! `cfg!(target_os = ...)` check inside the function) specifically
+    //! so both platform branches are testable in one run, regardless
+    //! of which OS actually built and ran the test binary.
+
+    use super::*;
+
+    #[test]
+    fn linux_daily_prints_cron_systemd_service_and_timer_with_the_config_path() {
+        let out = render_schedule(Path::new("/home/me/dbs.toml"), "daily", false);
+        assert!(out.contains("crontab -e"), "{out}");
+        assert!(
+            out.contains("0 3 * * * dbs --config /home/me/dbs.toml backup --all"),
+            "{out}"
+        );
+        assert!(out.contains("~/.config/systemd/user/dbs.service"), "{out}");
+        assert!(out.contains("Type=oneshot"), "{out}");
+        assert!(
+            out.contains("ExecStart=dbs --config /home/me/dbs.toml backup --all"),
+            "{out}"
+        );
+        assert!(out.contains("~/.config/systemd/user/dbs.timer"), "{out}");
+        assert!(out.contains("OnCalendar=*-*-* 03:00:00"), "{out}");
+        assert!(out.contains("WantedBy=timers.target"), "{out}");
+    }
+
+    #[test]
+    fn linux_hourly_changes_only_the_cron_time() {
+        let out = render_schedule(Path::new("/home/me/dbs.toml"), "hourly", false);
+        assert!(
+            out.contains("0 * * * * dbs --config /home/me/dbs.toml backup --all"),
+            "{out}"
+        );
+        // The systemd timer isn't parameterized by interval, matching
+        // the reference exactly (its own inconsistency, not a bug to
+        // "fix" in the port).
+        assert!(out.contains("OnCalendar=*-*-* 03:00:00"), "{out}");
+    }
+
+    #[test]
+    fn linux_snippet_has_no_windows_content() {
+        let out = render_schedule(Path::new("/home/me/dbs.toml"), "daily", false);
+        assert!(!out.contains("schtasks"), "{out}");
+    }
+
+    #[test]
+    fn windows_daily_prints_a_schtasks_create_command_with_the_config_path() {
+        let out = render_schedule(Path::new(r"C:\Users\me\dbs.toml"), "daily", true);
+        assert!(out.contains("schtasks /Create"), "{out}");
+        assert!(
+            out.contains(r#"/TR "dbs --config C:\Users\me\dbs.toml backup --all""#),
+            "{out}"
+        );
+        assert!(out.contains("/SC DAILY"), "{out}");
+        assert!(out.contains("/ST 03:00"), "{out}");
+        assert!(out.contains("schtasks /Delete"), "{out}");
+    }
+
+    #[test]
+    fn windows_hourly_uses_the_hourly_schedule_flag() {
+        let out = render_schedule(Path::new(r"C:\Users\me\dbs.toml"), "hourly", true);
+        assert!(out.contains("/SC HOURLY"), "{out}");
+        assert!(!out.contains("/SC DAILY"), "{out}");
+    }
+
+    #[test]
+    fn windows_snippet_has_no_cron_or_systemd_content() {
+        let out = render_schedule(Path::new(r"C:\Users\me\dbs.toml"), "daily", true);
+        assert!(!out.contains("crontab"), "{out}");
+        assert!(!out.contains("systemd"), "{out}");
     }
 }
