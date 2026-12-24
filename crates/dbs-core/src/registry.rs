@@ -469,7 +469,7 @@ fn handshake_and_validate(
     Ok(handshake)
 }
 
-fn validate_contract(h: &Handshake) -> Result<(), String> {
+pub(crate) fn validate_contract(h: &Handshake) -> Result<(), String> {
     if !is_valid_connector_type(&h.type_) {
         return Err(format!(
             "connector.type {:?} must match ^[a-z][a-z0-9_]*$",
@@ -509,7 +509,7 @@ fn is_valid_connector_type(s: &str) -> bool {
 /// half being separate). The read happens on a worker thread since a
 /// blocking `read_line` has no built-in deadline; `recv_timeout` on the
 /// result channel is what actually enforces `timeout`.
-fn spawn_and_read_handshake_line(
+pub(crate) fn spawn_and_read_handshake_line(
     candidate: &ConnectorCandidate,
     timeout: Duration,
 ) -> Result<String, String> {

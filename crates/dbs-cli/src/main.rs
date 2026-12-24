@@ -479,6 +479,7 @@ enum Command {
     Sources(SourcesCommand),
     /// Inspect available connectors.
     #[command(subcommand)]
+    #[command(alias = "connector")]
     Connectors(ConnectorsCommand),
     /// Ad-hoc research pipelines (not backups).
     #[cfg(feature = "research")]
@@ -528,6 +529,17 @@ enum ConnectorsCommand {
     Describe {
         #[arg(value_name = "TYPE")]
         type_: String,
+    },
+    /// Check a connector binary conforms to the wire protocol (docs/protocol.md).
+    Check {
+        /// Path to the connector executable.
+        bin: PathBuf,
+        /// Also do a small run with empty secrets (may touch the network).
+        #[arg(long)]
+        run: bool,
+        /// Seconds to wait for the handshake / run.
+        #[arg(long, default_value_t = 10)]
+        timeout: u64,
     },
 }
 
@@ -701,6 +713,9 @@ fn run() -> i32 {
                 cmd_connectors_list(&cli.config, json_out, verbose)
             }
             ConnectorsCommand::Describe { type_ } => cmd_connectors_describe(&cli.config, type_),
+            ConnectorsCommand::Check { bin, run, timeout } => {
+                sources::cmd_connectors_check(&bin, run, timeout)
+            }
         },
         Command::Verify { source, archive } => cmd_verify(&cli.config, source, archive),
         Command::Restore {
