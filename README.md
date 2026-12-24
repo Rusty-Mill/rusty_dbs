@@ -22,14 +22,30 @@ Recent changes: [`RELEASE_NOTES.md`](./RELEASE_NOTES.md); older history is in
 
 ## Install the `dbs` CLI
 
-No prebuilt binaries are published yet; build from source (needs a Rust toolchain).
-`dbs capture` also needs the connector for the site, which `dbs` finds on `PATH`:
+Tagged releases publish archives for Linux (x86_64, arm64), macOS (arm64) and
+Windows (x86_64), each holding `dbs` and the raindrop, reddit and youtube connectors
+side by side, plus `SHA256SUMS`. On Linux/macOS:
+
+```bash
+curl -fsSL https://github.com/baileyrd/rusty_dbs/releases/latest/download/install.sh | sh
+dbs init                    # writes dbs.toml with the sources enabled
+dbs capture <source-name>   # log in on your own computer, then Import the file in the web UI
+```
+
+On Windows, unzip the release archive and put the folder on `PATH`. Docker
+(bundles Python, Playwright/Chromium and yt-dlp):
+
+```bash
+docker build -t dbs .
+docker run --rm -v dbs-data:/data -e RAINDROP_TOKEN=... dbs        # runs `dbs doctor`
+docker run --rm -v dbs-data:/data dbs dbs capture <source-name>
+```
+
+Or build from source (needs a Rust toolchain):
 
 ```bash
 cargo install --git https://github.com/baileyrd/rusty_dbs dbs-cli \
   dbs-connector-raindrop dbs-connector-reddit dbs-connector-youtube
-dbs init                    # writes dbs.toml with the sources enabled
-dbs capture <source-name>   # log in on your own computer, then Import the file in the web UI
 ```
 
 `cargo install` installs only the crates you name, each into `~/.cargo/bin`
