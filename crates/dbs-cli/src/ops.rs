@@ -366,6 +366,58 @@ pub(super) fn cmd_check_freshness(
     0
 }
 
+/// `dbs digest`: Markdown (or JSON) change feed of each source's last run,
+/// read-only. Exit 4 on a config/db/IO problem.
+#[inline(never)]
+pub(super) fn cmd_digest(
+    config_path: &Path,
+    source: Option<&str>,
+    out: Option<&Path>,
+    max_diff_lines: usize,
+    json_out: bool,
+) -> i32 {
+    let cfg = match load_config(config_path) {
+        Ok(cfg) => cfg,
+        Err(e) => return report_config_error(&e),
+    };
+    let storage = match SqliteStorage::open_readonly(&cfg.database_location()) {
+        Ok(s) => s,
+        Err(e) => return report_config_error(&e),
+    };
+    let runs = match storage.latest_run_changes(source) {
+        Ok(r) => r,
+        Err(e) => return report_config_error(&e),
+    };
+    let digests: Vec<_> = runs
+        .iter()
+        .map(|r| dbs_core::changefeed::build_digest(r, cfg.sweep_safety_fraction, max_diff_lines))
+        .collect();
+    let text = if json_out {
+        match serde_json::to_string_pretty(&digests) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("failed to encode digest as JSON: {e}");
+                return CONFIG_ERROR_EXIT_CODE;
+            }
+        }
+    } else {
+        dbs_core::changefeed::render_markdown(&digests)
+    };
+    match out {
+        Some(path) => match std::fs::write(path, &text) {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("failed to write {}: {e}", path.display());
+                CONFIG_ERROR_EXIT_CODE
+            }
+        },
+        None => {
+            println!("{text}");
+            0
+        }
+    }
+}
+
 /// Finds a Python interpreter on `PATH` to run `pip` through — this
 /// binary has no `sys.executable` of its own (it isn't running inside
 /// a Python process), and yt-dlp is only ever invoked as a subprocess
@@ -470,6 +522,84 @@ pub(super) fn cmd_schedule(config_path: &Path, interval: &str) -> i32 {
         render_schedule(&absolute, interval, cfg!(target_os = "windows"))
     );
     0
+}
+
+/// `dbs restore-drill`: exit 0 when the snapshot restores cleanly and matches
+/// the live DB, 3 when it does not, config-error code on unusable input.
+pub(super) fn cmd_restore_drill(
+    config_path: &Path,
+    snapshot: Option<PathBuf>,
+    json_out: bool,
+) -> i32 {
+    let cfg = match load_config(config_path) {
+        Ok(cfg) => cfg,
+        Err(e) => return report_config_error(&e),
+    };
+    let path = match snapshot {
+        Some(p) => p,
+        None => {
+            let Some(dir) = cfg.snapshot_dir_path() else {
+                eprintln!("no snapshot given and snapshot_dir is not configured");
+                return CONFIG_ERROR_EXIT_CODE;
+            };
+            match dbs_core::snapshot::list_snapshots(&dir).map(|mut v| v.pop()) {
+                Ok(Some(p)) => p,
+                Ok(None) => {
+                    eprintln!("no snapshots in {}", dir.display());
+                    return CONFIG_ERROR_EXIT_CODE;
+                }
+                Err(e) => return report_config_error(&e),
+            }
+        }
+    };
+    let pass = match snapshot_passphrase(config_path, &cfg) {
+        Ok(p) => p,
+        Err(e) if dbs_core::crypto::is_encrypted(&path) => return report_config_error(&e),
+        Err(_) => None,
+    };
+    let live = (cfg.database != ":memory:").then(|| cfg.database_path());
+    let report = match dbs_core::restore_drill(&path, pass.as_deref(), live.as_deref()) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("restore drill FAILED: {e}");
+            return 3;
+        }
+    };
+    if json_out {
+        match serde_json::to_string_pretty(&report) {
+            Ok(s) => println!("{s}"),
+            Err(e) => {
+                eprintln!("failed to encode drill report as JSON: {e}");
+                return CONFIG_ERROR_EXIT_CODE;
+            }
+        }
+    } else {
+        let c = report.snapshot_counts;
+        println!("Snapshot: {}", report.snapshot);
+        println!("  integrity: {}", report.integrity);
+        println!(
+            "  snapshot:  {} sources, {} items, {} revisions",
+            c.sources, c.items, c.revisions
+        );
+        if let Some(l) = report.live_counts {
+            println!(
+                "  live:      {} sources, {} items, {} revisions",
+                l.sources, l.items, l.revisions
+            );
+        }
+        for w in &report.warnings {
+            println!("  WARNING: {w}");
+        }
+        for p in &report.problems {
+            println!("  PROBLEM: {p}");
+        }
+        println!("{}", if report.ok() { "OK" } else { "FAILED" });
+    }
+    if report.ok() {
+        0
+    } else {
+        3
+    }
 }
 
 #[cfg(test)]

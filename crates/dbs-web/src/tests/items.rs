@@ -345,3 +345,89 @@ async fn api_items_rotted_filter_returns_only_two_strike_links() {
     assert_eq!(body["total"], 1);
     assert_eq!(body["items"][0]["external_id"], "e1");
 }
+
+/// Seeds `seed_db`'s items, then changes e1 (a second revision) and
+/// soft-deletes e2 the way a reconcile sweep does.
+fn seed_history(label: &str) -> (dbs_core::Config, i64, i64) {
+    use dbs_core::{PreparedItem, SqliteStorage, Storage};
+    let seeded = seed_db(label);
+    let mut storage = SqliteStorage::open(&seeded.config.database).unwrap();
+    storage.migrate().unwrap();
+    let source = storage
+        .upsert_source("a", "raindrop", "p", "{}", 1)
+        .unwrap();
+    let run = storage
+        .begin_run(source.id, "p", "incremental", None)
+        .unwrap();
+    let changed = PreparedItem {
+        external_id: "e1".to_string(),
+        item_kind: "post".to_string(),
+        title: Some("Plain item, renamed".to_string()),
+        url: Some("https://example.com/e1".to_string()),
+        body: Some("body one".to_string()),
+        tags: vec![],
+        item_created_at: Some("2026-01-01T00:00:00Z".to_string()),
+        item_updated_at: Some("2026-01-05T00:00:00Z".to_string()),
+        content_hash: "h1b".to_string(),
+        raw_json: r#"{"n":2}"#.to_string(),
+        deleted: false,
+        media: Vec::new(),
+    };
+    storage
+        .upsert_items(source.id, run, &[changed], false, 0)
+        .unwrap();
+    let live = std::collections::HashSet::from(["e1".to_string()]);
+    assert_eq!(
+        storage
+            .soft_delete_missing(source.id, &live, run, None)
+            .unwrap(),
+        1
+    );
+    (seeded.config, seeded.plain_item_id, seeded.image_item_id)
+}
+
+#[tokio::test]
+async fn api_item_revisions_lists_oldest_first_with_raw() {
+    let (config, plain_id, _) = seed_history("revs");
+    let opts = ServeOptions {
+        config,
+        allow_setup: true,
+        schedule: false,
+        public_origin: None,
+    };
+    let (status, body) = get_json(
+        router(None, opts),
+        &format!("/api/items/{plain_id}/revisions"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let revs = body["revisions"].as_array().unwrap();
+    assert_eq!(revs.len(), 2);
+    assert_eq!(revs[0]["revision"], 1);
+    assert_eq!(revs[1]["revision"], 2);
+    assert_eq!(revs[1]["raw"]["n"], 2);
+    assert_eq!(revs[1]["title"], "Plain item, renamed");
+}
+
+#[tokio::test]
+async fn api_item_revisions_is_empty_for_an_unknown_item() {
+    let (status, body) = get_json(router(None, test_opts()), "/api/items/999999/revisions").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body["revisions"].as_array().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn api_items_deleted_only_lists_just_the_soft_deleted() {
+    let (config, _, gone_id) = seed_history("gone");
+    let opts = ServeOptions {
+        config,
+        allow_setup: true,
+        schedule: false,
+        public_origin: None,
+    };
+    let (_, body) = get_json(router(None, opts), "/api/items?deleted_only=true").await;
+    assert_eq!(body["total"], 1);
+    assert_eq!(body["items"][0]["id"], gone_id);
+    assert_eq!(body["items"][0]["deleted"], true);
+    assert!(body["items"][0]["deleted_at"].is_string());
+}

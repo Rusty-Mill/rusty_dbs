@@ -182,3 +182,37 @@ fn init_force_overwrites_the_config() {
 
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn connector_check_passes_a_real_connector_and_fails_a_non_connector() {
+    // The dev-dependency builds raindrop next to `dbs` in the target dir.
+    let raindrop = dbs_bin().with_file_name(format!(
+        "dbs-connector-raindrop{}",
+        std::env::consts::EXE_SUFFIX
+    ));
+    let ok = Command::new(dbs_bin())
+        .args(["connector", "check"])
+        .arg(raindrop)
+        .output()
+        .unwrap();
+    assert!(
+        ok.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ok.stdout)
+    );
+    assert!(String::from_utf8_lossy(&ok.stdout).contains("ok   handshake.contract"));
+
+    // `dbs` itself is no connector: it never writes a handshake line.
+    let bad = Command::new(dbs_bin())
+        .args([
+            "connectors",
+            "check",
+            "--timeout",
+            "2",
+            env!("CARGO_BIN_EXE_dbs"),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(bad.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&bad.stdout).contains("FAIL"));
+}

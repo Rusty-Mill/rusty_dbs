@@ -248,7 +248,9 @@ fn dns_down() -> LinkProbe {
 /// every run before anything was recorded, stalling the rotation for good.
 #[test]
 fn dead_hosts_at_the_head_of_the_queue_do_not_stall_the_rotation() {
-    let mut urls: Vec<String> = (0..5).map(|i| format!("https://dead{i}.example/")).collect();
+    let mut urls: Vec<String> = (0..5)
+        .map(|i| format!("https://dead{i}.example/"))
+        .collect();
     urls.push("https://ok.example/".into());
     let refs: Vec<&str> = urls.iter().map(String::as_str).collect();
     let mut s = storage_with(&refs);

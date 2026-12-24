@@ -1,0 +1,1 @@
+{"capabilities":{"requires_auth":false},"config_schema":{"properties":{"widget_count":{"default":1,"type":"integer"}},"required":["widget_count"],"type":"object"},"core_api_version":1,"description":"test fixture connector","display_name":"Fixture","item_kinds":["item"],"schema_version":1,"secret_keys":[],"type":"fixture"}

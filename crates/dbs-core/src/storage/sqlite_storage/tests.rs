@@ -460,6 +460,64 @@ fn upsert_items_stores_local_file_media_when_store_media_is_set() {
 }
 
 #[test]
+fn unchanged_items_gain_media_bytes_once_store_media_is_turned_on() {
+    let mut storage = open();
+    let source = storage.upsert_source("a", "t", "p", "{}", 1).unwrap();
+    let run_id = storage
+        .begin_run(source.id, "p", "incremental", None)
+        .unwrap();
+    let dir = std::env::temp_dir().join(format!(
+        "rusty_dbs_sqlite_storage_media_test_{}_{}",
+        std::process::id(),
+        line!()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file_path = dir.join("video.mp4");
+    std::fs::write(&file_path, b"fake-video-bytes").unwrap();
+
+    let with_media = |url: &str| {
+        let mut item = prepared("e1", "h1");
+        item.media = vec![serde_json::to_value(MediaRef {
+            url: url.to_string(),
+            kind: "video".to_string(),
+            filename: None,
+            mime: None,
+            data: None,
+        })
+        .unwrap()];
+        item
+    };
+    let remote = with_media("https://example.com/watch");
+    let local = with_media(&file_path.to_string_lossy());
+    let row = |s: &SqliteStorage| -> (String, bool) {
+        s.conn
+            .query_row("SELECT url, data IS NOT NULL FROM media", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap()
+    };
+
+    storage
+        .upsert_items(source.id, run_id, std::slice::from_ref(&remote), false, 0)
+        .unwrap();
+    let result = storage
+        .upsert_items(source.id, run_id, std::slice::from_ref(&local), true, 0)
+        .unwrap();
+    assert_eq!((result.unchanged, result.revisions), (1, 0));
+    assert_eq!(
+        row(&storage),
+        (file_path.to_string_lossy().into_owned(), true)
+    );
+
+    // A later failed download (remote URL again) must not drop the bytes.
+    storage
+        .upsert_items(source.id, run_id, &[remote], true, 0)
+        .unwrap();
+    assert!(row(&storage).1);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn upsert_items_skips_media_bytes_without_store_media() {
     let mut storage = open();
     let source = storage.upsert_source("a", "t", "p", "{}", 1).unwrap();
@@ -1260,5 +1318,170 @@ fn vacuum_into_writes_a_snapshot_and_refuses_an_existing_target() {
 
     let err = storage.vacuum_into(&dest).unwrap_err();
     assert!(err.to_string().contains("already exists"));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn latest_run_changes_reports_edits_and_soft_deletes_of_the_last_run() {
+    let mut storage = open();
+    let src = storage.upsert_source("s", "t", "p", "{}", 1).unwrap();
+    let r1 = storage.begin_run(src.id, "p", "full", None).unwrap();
+    let (mut a, b) = (prepared("a", "h1"), prepared("b", "h1"));
+    a.raw_json = r#"{"body":"old"}"#.to_string();
+    storage
+        .upsert_items(src.id, r1, &[a.clone(), b.clone()], false, 0)
+        .unwrap();
+    storage
+        .finish_run(r1, "success", &BatchResult::default(), 2, None, None, &[])
+        .unwrap();
+
+    let r2 = storage.begin_run(src.id, "p", "full", None).unwrap();
+    a.content_hash = "h2".to_string();
+    a.raw_json = r#"{"body":"new"}"#.to_string();
+    let mut c = prepared("c", "h1");
+    let keep = std::collections::HashSet::from(["a".to_string(), "c".to_string()]);
+    let mut stats = storage
+        .upsert_items(src.id, r2, &[a, c.clone()], false, 0)
+        .unwrap();
+    // `c` is created then edited within the same run: retention will drop
+    // its `created` revision, so the run's stored counters must be used.
+    c.content_hash = "h9".to_string();
+    stats.merge(&storage.upsert_items(src.id, r2, &[c], false, 0).unwrap());
+    stats.deleted += storage
+        .soft_delete_missing(src.id, &keep, r2, None)
+        .unwrap();
+    storage
+        .finish_run(r2, "success", &stats, 2, None, None, &[])
+        .unwrap();
+
+    let runs = storage.latest_run_changes(None).unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!((runs[0].run_id, runs[0].known_before), (r2, 2));
+    let d = crate::changefeed::build_digest(&runs[0], 0.9, 20);
+    assert_eq!(d.added.len(), 1);
+    assert_eq!(d.deleted_upstream.len(), 1);
+    assert_eq!(d.edited.len(), 1);
+    assert!(d.edited[0]
+        .diff
+        .iter()
+        .any(|l| l.starts_with("+") && l.contains("new")));
+    assert!(storage.latest_run_changes(Some("nope")).unwrap().is_empty());
+    // Retention must not shrink the deletion denominator.
+    storage.prune_revisions(src.id, 1).unwrap();
+    assert_eq!(storage.latest_run_changes(None).unwrap()[0].known_before, 2);
+}
+
+#[test]
+fn media_retry_keeps_other_blobs_and_bumps_last_changed_at() {
+    let mut storage = open();
+    let source = storage.upsert_source("a", "t", "p", "{}", 1).unwrap();
+    let run_id = storage
+        .begin_run(source.id, "p", "incremental", None)
+        .unwrap();
+    let dir = std::env::temp_dir().join(format!("rusty_dbs_media_retry_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (a, b) = (dir.join("a.bin"), dir.join("b.bin"));
+    std::fs::write(&a, b"aaa").unwrap();
+    std::fs::write(&b, b"bbb").unwrap();
+    let item = |paths: &[&std::path::Path]| {
+        let mut it = prepared("e1", "h1");
+        it.media = paths
+            .iter()
+            .map(|p| {
+                serde_json::to_value(MediaRef {
+                    url: p.to_string_lossy().into_owned(),
+                    kind: "file".to_string(),
+                    filename: None,
+                    mime: None,
+                    data: None,
+                })
+                .unwrap()
+            })
+            .collect();
+        it
+    };
+    // Only `a` is downloadable first.
+    let missing = dir.join("missing.bin");
+    storage
+        .upsert_items(source.id, run_id, &[item(&[&a, &missing])], true, 0)
+        .unwrap();
+    storage
+        .conn
+        .execute(
+            "UPDATE items SET last_changed_at='2020-01-01T00:00:00Z'",
+            [],
+        )
+        .unwrap();
+    // Retry: `missing` is now `b` (new bytes) while `a` fails this time.
+    std::fs::remove_file(&a).unwrap();
+    storage
+        .upsert_items(source.id, run_id, &[item(&[&a, &b])], true, 0)
+        .unwrap();
+    let blobs: i64 = storage
+        .conn
+        .query_row(
+            "SELECT COUNT(*) FROM media WHERE data IS NOT NULL",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        blobs, 2,
+        "a's earlier bytes must survive a failed re-download"
+    );
+    let changed: String = storage
+        .conn
+        .query_row("SELECT last_changed_at FROM items", [], |r| r.get(0))
+        .unwrap();
+    assert!(
+        changed.as_str() > "2025",
+        "new media must bump last_changed_at: {changed}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn duplicate_media_urls_keep_archived_bytes_when_refresh_has_none() {
+    let mut storage = open();
+    let source = storage.upsert_source("a", "t", "p", "{}", 1).unwrap();
+    let run_id = storage
+        .begin_run(source.id, "p", "incremental", None)
+        .unwrap();
+    let dir = std::env::temp_dir().join(format!("rusty_dbs_media_dup_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (a, b) = (dir.join("a.bin"), dir.join("b.bin"));
+    std::fs::write(&a, b"aaa").unwrap();
+    std::fs::write(&b, b"bbb").unwrap();
+    let entry = |p: &std::path::Path| {
+        serde_json::to_value(MediaRef {
+            url: p.to_string_lossy().into_owned(),
+            kind: "file".to_string(),
+            filename: None,
+            mime: None,
+            data: None,
+        })
+        .unwrap()
+    };
+    let mut first = prepared("e1", "h1");
+    first.media = vec![entry(&a)];
+    storage
+        .upsert_items(source.id, run_id, &[first], true, 0)
+        .unwrap();
+    // `a` vanishes; it is listed twice, and `b` brings new bytes.
+    std::fs::remove_file(&a).unwrap();
+    let mut second = prepared("e1", "h1");
+    second.media = vec![entry(&a), entry(&a), entry(&b)];
+    storage
+        .upsert_items(source.id, run_id, &[second], true, 0)
+        .unwrap();
+    let blobs: i64 = storage
+        .conn
+        .query_row(
+            "SELECT COUNT(*) FROM media WHERE data IS NOT NULL",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(blobs, 2, "both a (retained) and b (new) must hold bytes");
     std::fs::remove_dir_all(&dir).ok();
 }

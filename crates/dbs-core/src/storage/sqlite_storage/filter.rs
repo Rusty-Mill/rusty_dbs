@@ -56,7 +56,9 @@ pub(super) fn build_filter(query: &ExportQuery) -> (String, Vec<SqlValue>) {
         clauses.push("i.item_updated_at <= ?".to_string());
         params.push(SqlValue::Text(iso_z(until_updated)));
     }
-    if !query.include_deleted {
+    if query.deleted_only {
+        clauses.push("i.deleted = 1".to_string());
+    } else if !query.include_deleted {
         clauses.push("i.deleted = 0".to_string());
     }
     if query.rotted {

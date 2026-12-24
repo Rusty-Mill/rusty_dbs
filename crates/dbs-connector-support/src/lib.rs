@@ -37,6 +37,7 @@
 
 pub mod book_enrich;
 pub mod cookies_txt;
+pub mod media_file;
 pub mod python_launch;
 pub mod spawn;
 pub mod step_fetch;
@@ -46,6 +47,7 @@ pub mod watchdog;
 
 pub use book_enrich::{EnrichConfig, Enricher};
 pub use cookies_txt::{cookie_diagnosis, cookie_header};
+pub use media_file::{plain_file_len, write_new};
 pub use python_launch::{
     find_python, run_python_script, run_python_script_echoing, run_python_script_using,
     PythonLaunchError,

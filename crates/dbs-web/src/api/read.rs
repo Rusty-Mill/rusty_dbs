@@ -239,8 +239,9 @@ pub(super) fn validate_date_range(
 /// `GET /api/items` — mirrors `dbs items`' (`cmd_items` in
 /// `dbs-cli/src/main.rs`) list branch: `source`/`type` (repeatable),
 /// `tag` (repeatable: items carrying any of them), `q` (search text),
-/// `since`/`until`, `include_deleted`, `rotted` (only links that failed two
-/// `dbs check-links` runs), `limit`, `offset`. Response envelope (`{items, total, limit, offset}`)
+/// `since`/`until`, `include_deleted`, `deleted_only` (soft-deleted only),
+/// `rotted` (only links that failed two `dbs check-links` runs), `limit`,
+/// `offset`. Response envelope (`{items, total, limit, offset}`)
 /// matches both the CLI's own `--json` output and what `app.js`'s
 /// `loadBrowseCardsFlat`/`loadBrowseTable`/`updateBrowsePager` expect.
 pub(super) async fn items(
@@ -257,6 +258,7 @@ pub(super) async fn items(
     validate_date_range(since, until)?;
     let include_deleted = q.one("include_deleted").as_deref() == Some("true");
     let rotted = q.one("rotted").as_deref() == Some("true");
+    let deleted_only = q.one("deleted_only").as_deref() == Some("true");
     let limit: u32 = q.one("limit").and_then(|v| v.parse().ok()).unwrap_or(50);
     let offset: u32 = q.one("offset").and_then(|v| v.parse().ok()).unwrap_or(0);
 
@@ -273,6 +275,7 @@ pub(super) async fn items(
             until,
             include_deleted,
             rotted,
+            deleted_only,
             ..Default::default()
         };
         let (rows, total) = storage.browse_items(&query, search.as_deref(), limit, offset)?;
@@ -332,6 +335,21 @@ pub(super) async fn item_detail(
         Some(row) => Json(row).into_response(),
         None => not_found("no such item"),
     })
+}
+
+/// `GET /api/items/:id/revisions` — the item's stored revisions, oldest
+/// first, each with its raw payload so the drawer can diff neighbours.
+pub(super) async fn item_revisions(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<Json<Value>, ApiError> {
+    let config = state.config.current();
+    let revisions = tokio::task::spawn_blocking(move || -> Result<Vec<ItemRow>, DbsError> {
+        open_storage(&config)?.item_revisions(id)
+    })
+    .await
+    .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
+    Ok(Json(json!({ "revisions": revisions })))
 }
 
 pub(super) fn not_found(message: &str) -> Response {

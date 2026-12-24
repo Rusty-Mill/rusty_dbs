@@ -353,6 +353,25 @@ impl<'a> BackupService<'a> {
             revisions_pruned,
         })
     }
+
+    /// Automatic snapshot: [`Self::maintain`] (revision pruning, then a
+    /// `VACUUM INTO` copy) into the configured `snapshot_dir`, optionally
+    /// encrypted, then rotation to `snapshot_keep`. `None` when no
+    /// `snapshot_dir` is configured.
+    pub fn snapshot_rotate(
+        &mut self,
+        passphrase: Option<&str>,
+    ) -> Result<Option<crate::snapshot::SnapshotOutcome>, DbsError> {
+        let Some(dir) = self.config.snapshot_dir_path() else {
+            return Ok(None);
+        };
+        let keep = self.config.snapshot.keep;
+        crate::snapshot::take(&dir, keep, passphrase, |dest| {
+            let report = self.maintain(false, Some(dest))?;
+            Ok(report.snapshot_bytes.unwrap_or(0))
+        })
+        .map(Some)
+    }
 }
 
 #[cfg(test)]

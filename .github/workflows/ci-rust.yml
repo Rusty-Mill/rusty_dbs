@@ -51,6 +51,13 @@ jobs:
         # build order.
         run: cargo build --workspace --all-features
 
+      - name: Connector conformance (docs/protocol.md)
+        run: |
+          for b in target/debug/dbs-connector-*; do
+            case "$b" in *.d) continue;; esac
+            ./target/debug/dbs connectors check "$b" || exit 1
+          done
+
       - name: Test
         run: |
           cargo test

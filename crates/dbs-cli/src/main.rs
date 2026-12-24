@@ -398,6 +398,21 @@ enum Command {
         #[arg(long = "json")]
         json_out: bool,
     },
+    /// Markdown digest of what each source's last run added, edited and lost upstream.
+    Digest {
+        /// Only this source.
+        #[arg(long)]
+        source: Option<String>,
+        /// Write here instead of stdout.
+        #[arg(long = "out", short = 'o')]
+        out: Option<PathBuf>,
+        /// Max changed lines shown per edited item.
+        #[arg(long = "max-diff-lines", default_value_t = 20)]
+        max_diff_lines: usize,
+        /// Emit JSON.
+        #[arg(long = "json")]
+        json_out: bool,
+    },
     /// Run environment/dependency health checks.
     Doctor {
         /// Emit JSON.
@@ -419,6 +434,15 @@ enum Command {
         /// Also write a consistent single-file snapshot safe to copy
         /// off-machine (refuses an existing path).
         #[arg(long)]
+        snapshot: Option<PathBuf>,
+        /// Machine-readable output.
+        #[arg(long = "json")]
+        json_out: bool,
+    },
+    /// Prove a snapshot restores: decrypt to a temp DB, integrity-check,
+    /// count rows and compare with the live database (exit 3 on failure).
+    RestoreDrill {
+        /// Snapshot file (default: newest in `snapshot_dir`).
         snapshot: Option<PathBuf>,
         /// Machine-readable output.
         #[arg(long = "json")]
@@ -487,6 +511,7 @@ enum Command {
     Sources(SourcesCommand),
     /// Inspect available connectors.
     #[command(subcommand)]
+    #[command(alias = "connector")]
     Connectors(ConnectorsCommand),
     /// Ad-hoc research pipelines (not backups).
     #[cfg(feature = "research")]
@@ -536,6 +561,17 @@ enum ConnectorsCommand {
     Describe {
         #[arg(value_name = "TYPE")]
         type_: String,
+    },
+    /// Check a connector binary conforms to the wire protocol (docs/protocol.md).
+    Check {
+        /// Path to the connector executable.
+        bin: PathBuf,
+        /// Also do a small run with empty secrets (may touch the network).
+        #[arg(long)]
+        run: bool,
+        /// Seconds to wait for the handshake / run.
+        #[arg(long, default_value_t = 10)]
+        timeout: u64,
     },
 }
 
@@ -711,6 +747,9 @@ fn run() -> i32 {
                 cmd_connectors_list(&cli.config, json_out, verbose)
             }
             ConnectorsCommand::Describe { type_ } => cmd_connectors_describe(&cli.config, type_),
+            ConnectorsCommand::Check { bin, run, timeout } => {
+                sources::cmd_connectors_check(&bin, run, timeout)
+            }
         },
         Command::Verify { source, archive } => cmd_verify(&cli.config, source, archive),
         Command::Restore {
@@ -749,6 +788,18 @@ fn run() -> i32 {
                 json_out,
             },
         ),
+        Command::Digest {
+            source,
+            out,
+            max_diff_lines,
+            json_out,
+        } => cmd_digest(
+            &cli.config,
+            source.as_deref(),
+            out.as_deref(),
+            max_diff_lines,
+            json_out,
+        ),
         Command::Doctor { json_out } => cmd_doctor(&cli.config, json_out),
         Command::UpdateYtdlp { dry_run } => cmd_update_ytdlp(dry_run),
         Command::Maintain {
@@ -756,6 +807,9 @@ fn run() -> i32 {
             snapshot,
             json_out,
         } => cmd_maintain(&cli.config, vacuum, snapshot, json_out),
+        Command::RestoreDrill { snapshot, json_out } => {
+            cmd_restore_drill(&cli.config, snapshot, json_out)
+        }
         Command::Schedule(args) => cmd_schedule_args(&cli.config, args),
         Command::Serve {
             host,

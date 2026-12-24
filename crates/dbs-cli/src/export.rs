@@ -93,6 +93,7 @@ pub(super) fn cmd_export(
         until_updated: until_updated_dt,
         include_deleted,
         rotted: false,
+        deleted_only: false,
         include_revisions,
         include_raw: !no_raw,
         wiki_grouping,

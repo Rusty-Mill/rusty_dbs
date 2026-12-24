@@ -126,6 +126,17 @@ pub(super) fn update_item(
             params![now, run_id, ex.id],
         )
         .map_err(|e| storage_err("failed to bump item last_seen_at", e))?;
+        // The content hash excludes media, so bytes that arrive later
+        // (`store_media` turned on, a download retried) land here.
+        if store_media && brings_new_media(tx, ex.id, it, max_media_bytes)? {
+            replace_media(tx, ex.id, it, now, store_media, max_media_bytes)?;
+            // New archived bytes are a change an incremental export must see.
+            tx.execute(
+                "UPDATE items SET last_changed_at=?1 WHERE id=?2",
+                params![now, ex.id],
+            )
+            .map_err(|e| storage_err("failed to bump item last_changed_at", e))?;
+        }
         res.unchanged += 1;
     }
     Ok(ExistingRow {
@@ -205,6 +216,53 @@ pub(super) fn insert_revision(
     Ok(())
 }
 
+/// Whether `it` carries media bytes (supplied, or a local file) that the
+/// stored rows lack. A remote URL never qualifies, so a failed download
+/// cannot replace bytes stored earlier. A file over the cap counts until
+/// its path is recorded.
+fn brings_new_media(
+    tx: &rusqlite::Transaction<'_>,
+    item_id: i64,
+    it: &PreparedItem,
+    max_media_bytes: u64,
+) -> Result<bool, DbsError> {
+    let fits = |len: u64| max_media_bytes == 0 || len <= max_media_bytes;
+    for raw in &it.media {
+        let m: MediaRef = serde_json::from_value(raw.clone())
+            .map_err(|e| DbsError::Storage(format!("invalid media entry: {e}")))?;
+        let (within_cap, is_file) = match &m.data {
+            Some(data) if fits(data.len() as u64) => (true, false),
+            Some(_) => continue,
+            None => match std::fs::metadata(crate::storage::sqlite::shellexpand_home(&m.url)) {
+                Ok(meta) if meta.is_file() => (fits(meta.len()), true),
+                _ => continue,
+            },
+        };
+        let stored: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM media WHERE item_id=?1 AND url=?2
+                     AND (data IS NOT NULL OR (?3 AND local_path IS NOT NULL)))",
+                params![item_id, m.url, is_file && !within_cap],
+                |r| r.get(0),
+            )
+            .map_err(|e| storage_err("failed to check stored media", e))?;
+        if !stored {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Stored columns of an already-archived media blob.
+#[derive(Clone)]
+struct KeptBlob {
+    local_path: Option<String>,
+    sha: Option<String>,
+    fetched_at: Option<String>,
+    data: Option<Vec<u8>>,
+    byte_size: Option<i64>,
+}
+
 /// Deletes then re-inserts every media row for `item_id` — a no-op when
 /// `it.media` is empty, matching the reference (items that never declare
 /// media never touch the `media` table). `OR REPLACE` (not `OR IGNORE`):
@@ -221,8 +279,38 @@ pub(super) fn replace_media(
     if it.media.is_empty() {
         return Ok(());
     }
+    // Bytes already archived survive a refresh in which this entry's
+    // download failed (no new bytes): carry the stored columns over.
+    let mut kept: HashMap<String, KeptBlob> = HashMap::new();
+    {
+        let mut stmt = tx
+            .prepare(
+                "SELECT url, local_path, sha256, fetched_at, data, byte_size
+                 FROM media WHERE item_id=?1 AND data IS NOT NULL",
+            )
+            .map_err(|e| storage_err("failed to read existing media", e))?;
+        let rows = stmt
+            .query_map(params![item_id], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    KeptBlob {
+                        local_path: r.get(1)?,
+                        sha: r.get(2)?,
+                        fetched_at: r.get(3)?,
+                        data: r.get(4)?,
+                        byte_size: r.get(5)?,
+                    },
+                ))
+            })
+            .map_err(|e| storage_err("failed to read existing media", e))?;
+        for row in rows {
+            let (url, blob) = row.map_err(|e| storage_err("failed to read media row", e))?;
+            kept.insert(url, blob);
+        }
+    }
     tx.execute("DELETE FROM media WHERE item_id=?1", params![item_id])
         .map_err(|e| storage_err("failed to clear existing media", e))?;
+    let mut seen: HashSet<String> = HashSet::new();
     for raw in &it.media {
         let m: MediaRef = serde_json::from_value(raw.clone())
             .map_err(|e| DbsError::Storage(format!("invalid media entry: {e}")))?;
@@ -236,7 +324,20 @@ pub(super) fn replace_media(
         } else {
             (None, None, None, None)
         };
-        let fetched_at = data.as_ref().map(|_| now.to_string());
+        let mut fetched_at = data.as_ref().map(|_| now.to_string());
+        let (mut data, mut byte_size, mut sha, mut local_path) = (data, byte_size, sha, local_path);
+        // A duplicate URL with no bytes of its own must not overwrite the
+        // row an earlier entry just wrote (`INSERT OR REPLACE` on url).
+        if data.is_none() && !seen.insert(m.url.clone()) {
+            continue;
+        }
+        seen.insert(m.url.clone());
+        if data.is_none() {
+            if let Some(k) = kept.get(&m.url).cloned() {
+                (data, byte_size, sha, local_path, fetched_at) =
+                    (k.data, k.byte_size, k.sha, k.local_path, k.fetched_at);
+            }
+        }
         tx.execute(
             "INSERT OR REPLACE INTO media
                  (item_id, url, kind, filename, mime, local_path, sha256, fetched_at, data, byte_size)

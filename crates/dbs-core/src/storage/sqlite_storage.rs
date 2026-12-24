@@ -58,6 +58,7 @@ use crate::storage::sqlite::open_connection;
 use crate::storage::{BatchResult, ExportQuery, ItemRow, PreparedItem, SourceRecord, Storage};
 use crate::timeutil::{iso_z, parse_iso};
 
+mod changes;
 mod filter;
 mod health;
 mod rows;
@@ -740,6 +741,43 @@ impl Storage for SqliteStorage {
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| storage_err("failed to read iter_revisions row", e))?;
         Ok(Box::new(items.into_iter()))
+    }
+
+    fn item_revisions(&self, item_id: i64) -> Result<Vec<ItemRow>, DbsError> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT revision, change_kind, captured_at, title, content_hash, raw_json \
+                 FROM item_revisions WHERE item_id = ?1 ORDER BY revision",
+            )
+            .map_err(|e| storage_err("failed to prepare item_revisions", e))?;
+        let rows = stmt
+            .query_map(params![item_id], |r| {
+                let mut out = ItemRow::new();
+                out.insert("revision".to_string(), Value::from(r.get::<_, i64>(0)?));
+                out.insert(
+                    "change_kind".to_string(),
+                    Value::from(r.get::<_, String>(1)?),
+                );
+                out.insert(
+                    "captured_at".to_string(),
+                    Value::from(r.get::<_, String>(2)?),
+                );
+                out.insert("title".to_string(), opt_string(r.get(3)?));
+                out.insert(
+                    "content_hash".to_string(),
+                    Value::from(r.get::<_, String>(4)?),
+                );
+                let raw: String = r.get(5)?;
+                out.insert(
+                    "raw".to_string(),
+                    serde_json::from_str(&raw).unwrap_or(Value::Null),
+                );
+                Ok(out)
+            })
+            .map_err(|e| storage_err("failed to run item_revisions", e))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| storage_err("failed to read item_revisions row", e))
     }
 
     fn iter_media_blobs<'a>(
