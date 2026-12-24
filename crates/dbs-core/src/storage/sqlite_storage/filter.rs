@@ -68,6 +68,12 @@ pub(super) fn build_filter(query: &ExportQuery) -> (String, Vec<SqlValue>) {
     } else if !query.include_deleted {
         clauses.push("i.deleted = 0".to_string());
     }
+    if query.rotted {
+        clauses.push(format!(
+            "EXISTS (SELECT 1 FROM item_health h WHERE h.item_id = i.id AND h.url = i.url AND h.fail_count >= {})",
+            crate::linkcheck::STRIKES
+        ));
+    }
     (clauses.join(" AND "), params)
 }
 

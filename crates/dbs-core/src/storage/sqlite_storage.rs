@@ -60,6 +60,7 @@ use crate::timeutil::{iso_z, parse_iso};
 
 mod changes;
 mod filter;
+mod health;
 mod rows;
 #[cfg(test)]
 mod tests;

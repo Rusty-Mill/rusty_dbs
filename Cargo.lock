@@ -456,6 +456,7 @@ dependencies = [
  "clap",
  "ctrlc",
  "dbs-books",
+ "dbs-clip",
  "dbs-connector-humble",
  "dbs-connector-raindrop",
  "dbs-core",

@@ -163,6 +163,23 @@ const MIGRATION_0006: &str = r#"
 CREATE INDEX IF NOT EXISTS idx_items_source_updated ON items(source_id, item_updated_at);
 "#;
 
+// Link-rot sentinel (`dbs check-links`): one health row per checked item.
+// `fail_count` is consecutive definite failures; two means "rotted".
+const MIGRATION_0007: &str = r#"
+CREATE TABLE item_health (
+    item_id       INTEGER PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
+    url           TEXT NOT NULL,
+    state         TEXT NOT NULL,
+    http_status   INTEGER,
+    fail_count    INTEGER NOT NULL DEFAULT 0,
+    checked_at    TEXT NOT NULL,
+    ok_at         TEXT,
+    error         TEXT,
+    snapshot_path TEXT
+);
+CREATE INDEX idx_item_health_rotted ON item_health(fail_count) WHERE fail_count >= 2;
+"#;
+
 /// `(version, sql)` in ascending order.
 pub const MIGRATIONS: &[(i64, &str)] = &[
     (1, MIGRATION_0001),
@@ -171,6 +188,7 @@ pub const MIGRATIONS: &[(i64, &str)] = &[
     (4, MIGRATION_0004),
     (5, MIGRATION_0005),
     (6, MIGRATION_0006),
+    (7, MIGRATION_0007),
 ];
 
 pub const SCHEMA_VERSION: i64 = MIGRATIONS[MIGRATIONS.len() - 1].0;
@@ -279,7 +297,7 @@ mod tests {
     fn migrate_applies_all_migrations_to_a_fresh_database() {
         let mut conn = Connection::open_in_memory().unwrap();
         let applied = migrate(&mut conn).unwrap();
-        assert_eq!(applied, vec![1, 2, 3, 4, 5, 6]);
+        assert_eq!(applied, vec![1, 2, 3, 4, 5, 6, 7]);
     }
 
     #[test]
@@ -311,6 +329,7 @@ mod tests {
             "media",
             "sync_state",
             "source_locks",
+            "item_health",
         ] {
             assert!(
                 tables.contains(&expected.to_string()),
@@ -349,7 +368,7 @@ mod tests {
 
     #[test]
     fn schema_version_matches_the_last_migration() {
-        assert_eq!(SCHEMA_VERSION, 6);
+        assert_eq!(SCHEMA_VERSION, 7);
     }
 
     #[test]

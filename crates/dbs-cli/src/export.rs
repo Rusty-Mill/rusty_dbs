@@ -131,6 +131,7 @@ pub(super) fn cmd_export(
         since_updated: since_updated_dt,
         until_updated: until_updated_dt,
         include_deleted,
+        rotted: false,
         deleted_only: false,
         include_revisions,
         include_raw: !no_raw,

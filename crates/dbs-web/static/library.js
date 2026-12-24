@@ -114,6 +114,7 @@ function applySaved(f) {
   $("#browse-until").value = f.until || "";
   setChip($("#browse-deleted"), !!f.deleted);
   setChip($("#browse-gone"), !!f.only);
+  setChip($("#browse-rotted"), !!f.rotted);
   BROWSE_SOURCES.clear();
   (f.sources || []).forEach((s) => BROWSE_SOURCES.add(s));
   browseOffset = 0;

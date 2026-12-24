@@ -239,7 +239,9 @@ pub(super) fn validate_date_range(
 /// `GET /api/items` — mirrors `dbs items`' (`cmd_items` in
 /// `dbs-cli/src/main.rs`) list branch: `source`/`type` (repeatable),
 /// `tag` (repeatable: items carrying any of them), `q` (search text),
-/// `since`/`until`, `include_deleted`, `deleted_only` (soft-deleted only), `limit`, `offset`. Response envelope (`{items, total, limit, offset}`)
+/// `since`/`until`, `include_deleted`, `deleted_only` (soft-deleted only),
+/// `rotted` (only links that failed two `dbs check-links` runs), `limit`,
+/// `offset`. Response envelope (`{items, total, limit, offset}`)
 /// matches both the CLI's own `--json` output and what `app.js`'s
 /// `loadBrowseCardsFlat`/`loadBrowseTable`/`updateBrowsePager` expect.
 pub(super) async fn items(
@@ -255,6 +257,7 @@ pub(super) async fn items(
     let until = parse_date_param(q.one("until"))?;
     validate_date_range(since, until)?;
     let include_deleted = q.one("include_deleted").as_deref() == Some("true");
+    let rotted = q.one("rotted").as_deref() == Some("true");
     let deleted_only = q.one("deleted_only").as_deref() == Some("true");
     let limit: u32 = q.one("limit").and_then(|v| v.parse().ok()).unwrap_or(50);
     let offset: u32 = q.one("offset").and_then(|v| v.parse().ok()).unwrap_or(0);
@@ -271,6 +274,7 @@ pub(super) async fn items(
             since,
             until,
             include_deleted,
+            rotted,
             deleted_only,
             ..Default::default()
         };

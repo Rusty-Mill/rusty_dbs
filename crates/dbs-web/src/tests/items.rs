@@ -307,6 +307,45 @@ async fn api_thumb_404s_for_a_plain_non_derivable_item() {
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
+#[tokio::test]
+async fn api_items_rotted_filter_returns_only_two_strike_links() {
+    use dbs_core::linkcheck::{HealthStore, LinkProbe};
+    use dbs_core::SqliteStorage;
+
+    let seeded = seed_db("rotted");
+    let mut storage = SqliteStorage::open(&seeded.config.database_location()).unwrap();
+    let dead = LinkProbe::from_status(404);
+    for _ in 0..2 {
+        storage
+            .record_link_check(
+                seeded.plain_item_id,
+                "https://example.com/e1",
+                &dead,
+                "2026-01-01T00:00:00Z",
+            )
+            .unwrap();
+    }
+    storage
+        .record_link_check(
+            seeded.image_item_id,
+            "https://example.com/e2",
+            &dead,
+            "2026-01-01T00:00:00Z",
+        )
+        .unwrap();
+    drop(storage);
+    let opts = ServeOptions {
+        config: seeded.config,
+        allow_setup: true,
+        schedule: false,
+        public_origin: None,
+    };
+    let (status, body) = get_json(router(None, opts), "/api/items?rotted=true").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["total"], 1);
+    assert_eq!(body["items"][0]["external_id"], "e1");
+}
+
 /// Seeds `seed_db`'s items, then changes e1 (a second revision) and
 /// soft-deletes e2 the way a reconcile sweep does.
 fn seed_history(label: &str) -> (dbs_core::Config, i64, i64) {

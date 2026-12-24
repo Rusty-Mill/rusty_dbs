@@ -22,6 +22,7 @@ pub mod export_profile;
 pub mod hashing;
 pub mod http;
 pub mod import_db;
+pub mod linkcheck;
 pub mod models;
 pub mod netns;
 pub mod notes_export;
