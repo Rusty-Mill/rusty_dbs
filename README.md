@@ -23,8 +23,8 @@ Recent changes: [`RELEASE_NOTES.md`](./RELEASE_NOTES.md); older history is in
 ## Install the `dbs` CLI
 
 Tagged releases publish archives for Linux (x86_64, arm64) and
-Windows (x86_64); macOS builds are not published yet (use `cargo install`), each holding `dbs` and the raindrop, reddit and youtube connectors
-side by side, plus `SHA256SUMS`. On Linux:
+Windows (x86_64), each holding `dbs` and the raindrop, reddit and youtube connectors
+side by side, plus `SHA256SUMS`. There is no macOS build yet; use `cargo install`. On Linux:
 
 ```bash
 curl -fsSL https://github.com/baileyrd/rusty_dbs/releases/latest/download/install.sh | sh
