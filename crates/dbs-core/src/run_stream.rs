@@ -361,6 +361,22 @@ pub fn run_connector_subprocess_canary(
             stop.store(true, std::sync::atomic::Ordering::Relaxed);
             let _ = handle.join();
         }
+        // Cancelled (or out of time budget) before the handshake: a stop,
+        // not a connector failure — nothing was fetched or committed.
+        if cancel.is_some_and(|c| c.cancelled()) {
+            let mut child = crate::sync::lock(&child);
+            let _ = child.kill();
+            let _ = child.wait();
+            return Ok(ConnectorRunOutcome {
+                status: RunStatus::Interrupted,
+                warnings: vec![
+                    "manually stopped before completion — committed data and the cursor \
+                     are preserved; the next run resumes from the last checkpoint"
+                        .to_string(),
+                ],
+                ..ConnectorRunOutcome::default()
+            });
+        }
         let error = match handshake_read {
             Ok(_) => "connector subprocess exited before writing its handshake line".to_string(),
             Err(e) => format!("failed to read connector handshake line: {e}"),
