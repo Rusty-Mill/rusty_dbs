@@ -656,7 +656,7 @@ fn classify_api_error(e: dbs_core::HttpError) -> ConnectorError {
     match e {
         dbs_core::HttpError::Exhausted(inner) => inner,
         dbs_core::HttpError::Status { error, .. } => match error.status().map(|s| s.as_u16()) {
-            Some(status @ (401 | 403)) => ConnectorError::NeedsReauth(format!(
+            Some(status @ (401 | 403)) => ConnectorError::Auth(format!(
                 "Udemy rejected the access token ({status}) — grab a fresh access_token cookie \
                  from a logged-in browser"
             )),
@@ -1803,7 +1803,7 @@ exit 0"#,
         assert!(
             result
                 .iter()
-                .any(|r| matches!(r, Err(ConnectorError::NeedsReauth(_)))),
+                .any(|r| matches!(r, Err(ConnectorError::Auth(_)))),
             "{result:?}"
         );
     }
