@@ -128,6 +128,7 @@ pub(crate) fn router() -> Router<AppState> {
         .route("/api/verify", get(verify))
         .route("/api/items", get(items))
         .route("/api/items/:id", get(item_detail))
+        .route("/api/items/:id/revisions", get(item_revisions))
         .route("/api/media/:id", get(media))
         .route("/api/thumb/:id", get(thumb))
         .route("/api/connectors", get(connectors))

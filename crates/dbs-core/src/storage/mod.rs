@@ -138,6 +138,9 @@ pub struct ExportQuery {
     pub since_updated: Option<Timestamp>,
     pub until_updated: Option<Timestamp>,
     pub include_deleted: bool,
+    /// Only soft-deleted items (the "deleted upstream" view); wins over
+    /// `include_deleted`.
+    pub deleted_only: bool,
     /// Read only by the archive exporter.
     pub include_revisions: bool,
     /// Whether `iter_items`/`iter_revisions` include each row's raw
@@ -158,6 +161,7 @@ impl Default for ExportQuery {
             since_updated: None,
             until_updated: None,
             include_deleted: false,
+            deleted_only: false,
             include_revisions: false,
             include_raw: true,
             wiki_grouping: "topic".to_string(),
@@ -376,6 +380,12 @@ pub trait Storage: Send {
     /// themselves are never touched.
     fn prune_revisions(&mut self, _source_id: i64, _keep: u32) -> Result<u64, DbsError> {
         Ok(0)
+    }
+
+    /// One item's stored revisions, oldest first: `revision`,
+    /// `change_kind`, `captured_at`, `title`, `content_hash`, `raw`.
+    fn item_revisions(&self, _item_id: i64) -> Result<Vec<ItemRow>, DbsError> {
+        Ok(Vec::new())
     }
 
     /// Writes a consistent single-file snapshot to `dest` (must not
