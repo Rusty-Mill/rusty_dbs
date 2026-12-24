@@ -435,6 +435,26 @@ fn build_spec(
     })
 }
 
+/// Dispatches `dbs schedule`: print snippets, or install/uninstall/status.
+pub(super) fn cmd_schedule_args(config: &Path, a: super::ScheduleArgs) -> i32 {
+    let action = if a.install {
+        Action::Install
+    } else if a.uninstall {
+        Action::Uninstall
+    } else if a.status {
+        Action::Status
+    } else {
+        return super::cmd_schedule(config, &a.interval);
+    };
+    cmd_schedule_manage(
+        config,
+        action,
+        &a.interval,
+        a.time.as_deref(),
+        a.backend.as_deref(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

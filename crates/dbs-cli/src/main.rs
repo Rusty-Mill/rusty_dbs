@@ -377,26 +377,7 @@ enum Command {
         json_out: bool,
     },
     /// Print a cron/systemd (or Task Scheduler) snippet, or install/remove/inspect a user timer.
-    Schedule {
-        /// cron preset: daily|hourly.
-        #[arg(long, default_value = "daily")]
-        interval: String,
-        /// Install a user timer (systemd, cron or launchd) running `backup --all --only-due`.
-        #[arg(long, conflicts_with_all = ["uninstall", "status"])]
-        install: bool,
-        /// Remove the installed timer.
-        #[arg(long, conflicts_with = "status")]
-        uninstall: bool,
-        /// Show whether the timer is installed and when it next fires.
-        #[arg(long)]
-        status: bool,
-        /// Time of day (HH:MM, 24h) for --install; minute only when hourly. Default 03:00.
-        #[arg(long, requires = "install")]
-        time: Option<String>,
-        /// Backend: systemd|cron|launchd. Default: launchd on macOS, systemd if available, else cron.
-        #[arg(long)]
-        backend: Option<String>,
-    },
+    Schedule(ScheduleArgs),
     /// Run the optional local web UI.
     Serve {
         /// Bind address.
@@ -508,6 +489,29 @@ enum ConnectorsCommand {
         #[arg(value_name = "TYPE")]
         type_: String,
     },
+}
+
+/// Arguments of `dbs schedule`.
+#[derive(clap::Args)]
+pub(crate) struct ScheduleArgs {
+    /// cron preset: daily|hourly.
+    #[arg(long, default_value = "daily")]
+    interval: String,
+    /// Install a user timer (systemd, cron or launchd) running `backup --all --only-due`.
+    #[arg(long, conflicts_with_all = ["uninstall", "status"])]
+    install: bool,
+    /// Remove the installed timer.
+    #[arg(long, conflicts_with = "status")]
+    uninstall: bool,
+    /// Show whether the timer is installed and when it next fires.
+    #[arg(long)]
+    status: bool,
+    /// Time of day (HH:MM, 24h) for --install; minute only when hourly. Default 03:00.
+    #[arg(long, requires = "install")]
+    time: Option<String>,
+    /// Backend: systemd|cron|launchd. Default: launchd on macOS, systemd if available, else cron.
+    #[arg(long)]
+    backend: Option<String>,
 }
 
 fn main() {
@@ -664,31 +668,7 @@ fn main() {
             snapshot,
             json_out,
         } => cmd_maintain(&cli.config, vacuum, snapshot, json_out),
-        Command::Schedule {
-            interval,
-            install,
-            uninstall,
-            status,
-            time,
-            backend,
-        } => {
-            let action = match (install, uninstall, status) {
-                (true, ..) => Some(Action::Install),
-                (_, true, _) => Some(Action::Uninstall),
-                (.., true) => Some(Action::Status),
-                _ => None,
-            };
-            match action {
-                Some(a) => cmd_schedule_manage(
-                    &cli.config,
-                    a,
-                    &interval,
-                    time.as_deref(),
-                    backend.as_deref(),
-                ),
-                None => cmd_schedule(&cli.config, &interval),
-            }
-        }
+        Command::Schedule(args) => cmd_schedule_args(&cli.config, args),
         Command::Serve {
             host,
             port,
