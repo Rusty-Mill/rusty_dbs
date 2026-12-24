@@ -5,9 +5,10 @@ const assert = require("node:assert");
 const { flattenJson, diffRaw, parseSaved, withSaved } = require("../static/library.js");
 
 test("flattenJson paths nested objects and arrays", () => {
-  assert.deepStrictEqual(flattenJson({ a: { b: 1 }, c: [2, { d: 3 }], e: {} }),
-    { "a.b": 1, "c[0]": 2, "c[1].d": 3, e: {} });
-  assert.deepStrictEqual(flattenJson(null), { $: null });
+  const paths = (v) => Object.values(flattenJson(v)).map((e) => [e.path, e.value]);
+  assert.deepStrictEqual(paths({ a: { b: 1 }, c: [2, { d: 3 }], e: {} }),
+    [["a.b", 1], ["c[0]", 2], ["c[1].d", 3], ["e", {}]]);
+  assert.deepStrictEqual(paths(null), [["$", null]]);
 });
 
 test("diffRaw reports added, removed and changed fields only", () => {
@@ -19,6 +20,11 @@ test("diffRaw reports added, removed and changed fields only", () => {
   ]);
   assert.deepStrictEqual(diffRaw({ a: 1 }, {}), [{ path: "a", kind: "removed", before: 1 }]);
   assert.deepStrictEqual(diffRaw({ a: 1 }, { a: 1 }), []);
+});
+
+test("diffRaw keeps dotted keys distinct from nested ones and survives __proto__", () => {
+  const d = diffRaw(JSON.parse('{"a.b":1,"a":{"b":2},"__proto__":1}'), JSON.parse('{"a.b":3,"a":{"b":2},"__proto__":1}'));
+  assert.deepStrictEqual(d, [{ path: "a.b", kind: "changed", before: 1, after: 3 }]);
 });
 
 test("parseSaved tolerates junk; withSaved replaces by name", () => {

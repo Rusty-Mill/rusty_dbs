@@ -4,29 +4,36 @@
 
 // --- pure helpers (unit-tested in tests-js/library.test.js) -------------------
 
-// Flattens JSON into {"a.b[0]": leaf}; nested empty containers count as leaves.
-function flattenJson(value, path = "", out = {}) {
+// Flattens JSON into a null-prototype map keyed by the JSON-encoded path
+// segments (unambiguous even for keys containing dots or brackets); each value
+// is {path, value}. Nested empty containers count as leaves.
+function flattenJson(value, segs = [], out = Object.create(null)) {
   const isObj = value !== null && typeof value === "object";
   const keys = isObj ? Object.keys(value) : [];
   if (!isObj || !keys.length) {
-    if (path || !isObj) out[path || "$"] = value; // an empty root has no fields
+    if (segs.length || !isObj) out[JSON.stringify(segs)] = { path: showPath(segs), value };
     return out;
   }
-  for (const k of keys) {
-    flattenJson(value[k], Array.isArray(value) ? `${path}[${k}]` : (path ? `${path}.${k}` : k), out);
-  }
+  for (const k of keys) flattenJson(value[k], [...segs, Array.isArray(value) ? Number(k) : k], out);
   return out;
+}
+
+function showPath(segs) {
+  if (!segs.length) return "$";
+  return segs.map((k, i) => (typeof k === "number" ? `[${k}]` : (i ? "." : "") + k)).join("");
 }
 
 // Field-level changes from `a` to `b`, sorted by path.
 function diffRaw(a, b) {
   const x = flattenJson(a), y = flattenJson(b);
-  const same = (p) => JSON.stringify(x[p]) === JSON.stringify(y[p]);
-  return [...new Set([...Object.keys(x), ...Object.keys(y)])].sort().flatMap((path) => {
-    if (!(path in y)) return [{ path, kind: "removed", before: x[path] }];
-    if (!(path in x)) return [{ path, kind: "added", after: y[path] }];
-    return same(path) ? [] : [{ path, kind: "changed", before: x[path], after: y[path] }];
-  });
+  return [...new Set([...Object.keys(x), ...Object.keys(y)])].flatMap((key) => {
+    const [before, after] = [x[key], y[key]];
+    const path = (before || after).path;
+    if (!after) return [{ path, kind: "removed", before: before.value }];
+    if (!before) return [{ path, kind: "added", after: after.value }];
+    return JSON.stringify(before.value) === JSON.stringify(after.value)
+      ? [] : [{ path, kind: "changed", before: before.value, after: after.value }];
+  }).sort((p, q) => (p.path < q.path ? -1 : p.path > q.path ? 1 : 0));
 }
 
 const SAVED_KEY = "dbs-saved-searches";
@@ -87,7 +94,10 @@ async function renderRevisions(body, itemId, isCurrent = () => true) {
 // --- saved searches ------------------------------------------------------------
 
 const loadSaved = () => parseSaved(localStorage.getItem(SAVED_KEY));
-const storeSaved = (list) => localStorage.setItem(SAVED_KEY, JSON.stringify(list));
+function storeSaved(list) {
+  try { localStorage.setItem(SAVED_KEY, JSON.stringify(list)); return true; }
+  catch (e) { toast(`Could not save: ${e.message}`, "err"); return false; }
+}
 
 function refreshSavedMenu(selected = "") {
   const sel = $("#saved-searches");
@@ -126,14 +136,13 @@ if (typeof document !== "undefined" && $("#saved-searches")) {
     const f = browseFilterValues();
     const name = (window.prompt("Name this search", f.q || "") || "").trim();
     if (!name) return;
-    storeSaved(withSaved(loadSaved(), name, f));
+    if (!storeSaved(withSaved(loadSaved(), name, f))) return;
     refreshSavedMenu(name);
     toast(`Saved “${name}”`);
   });
   $("#saved-delete").addEventListener("click", () => {
     const name = $("#saved-searches").value;
-    storeSaved(loadSaved().filter((s) => s.name !== name));
-    refreshSavedMenu();
+    if (storeSaved(loadSaved().filter((s) => s.name !== name))) refreshSavedMenu();
   });
   $("#browse-gone").addEventListener("click", (e) => {
     setChip(e.currentTarget, !e.currentTarget.classList.contains("on"));
