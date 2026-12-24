@@ -10,6 +10,14 @@
 //! catalog (id, title, url, channel, duration) is stored, with the
 //! video URL kept as a `MediaRef`.
 //!
+//! **Opt-in media**: only when the source's `store_media` is on (and the
+//! engine supplies a `download_dir`) is each *new* video also pulled
+//! with `yt-dlp` into `<download_dir>/<video_id>.<ext>`, capped at the
+//! source's `max_media_mb` (`--max-filesize`, re-checked on disk). A
+//! downloaded file replaces the watch-URL `MediaRef` with its local
+//! path; a failed or over-cap download is logged and keeps the URL. The
+//! default (`store_media = false`) never spawns a download.
+//!
 //! **Subprocess, not a library call**, same pattern as `vimeo` (#94)
 //! and `udemy` (#95): `yt-dlp --dump-single-json --flat-playlist`
 //! mirrors the reference's `yt_dlp.YoutubeDL(...).extract_info(url,
@@ -46,6 +54,7 @@
 //! `dbs-connector-vimeo`/`dbs-connector-udemy` already use.
 
 use std::collections::{HashSet, VecDeque};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
@@ -86,6 +95,9 @@ pub struct YouTubeConfig {
     /// Abandon a list extraction after this many seconds; the run
     /// continues with the list marked failed. 0 = no cap.
     pub extract_timeout: u64,
+    /// Abandon one video download after this many seconds (retried next
+    /// run). Only used when `store_media` is on. 0 = no cap.
+    pub download_timeout: u64,
     pub cookies_file_env: String,
     pub cookies_from_browser: Option<String>,
 }
@@ -99,6 +111,7 @@ impl Default for YouTubeConfig {
             playlists: true,
             max_history: 5000,
             extract_timeout: 600,
+            download_timeout: 3600,
             cookies_file_env: "YOUTUBE_COOKIES_FILE".to_string(),
             cookies_from_browser: None,
         }
@@ -293,6 +306,106 @@ impl YouTubeConnector {
         Some(out)
     }
 
+    /// Downloads the item's video and, on success, points its media at
+    /// the local file. Best-effort: failure keeps the watch-URL media.
+    fn attach_download(&self, dl: &MediaDownload, item: &mut BackupItem, cookiefile: Option<&str>) {
+        let (Some(url), Some(vid)) = (item.url.clone(), video_id_of(item)) else {
+            return;
+        };
+        let Some(path) = self.download_video(dl, &vid, &url, cookiefile) else {
+            return;
+        };
+        item.media = vec![MediaRef {
+            url: path.to_string_lossy().into_owned(),
+            kind: "video".to_string(),
+            filename: path.file_name().map(|n| n.to_string_lossy().into_owned()),
+            mime: None,
+            data: None,
+        }];
+    }
+
+    /// Downloads `url` to `<dl.dir>/<vid>.<ext>` within `dl.max_bytes`,
+    /// reusing a complete earlier download. `None` on any failure.
+    fn download_video(
+        &self,
+        dl: &MediaDownload,
+        vid: &str,
+        url: &str,
+        cookiefile: Option<&str>,
+    ) -> Option<PathBuf> {
+        if let Some(existing) = dl.existing(vid) {
+            return Some(existing);
+        }
+        if let Err(e) = std::fs::create_dir_all(&dl.dir) {
+            eprintln!("youtube: download of {vid} failed: {e}");
+            return None;
+        }
+        let mut cmd = Command::new(&self.yt_dlp_bin);
+        cmd.arg("--quiet")
+            .arg("--no-warnings")
+            .arg("--no-playlist")
+            .arg("--no-simulate")
+            .arg("--print")
+            .arg("after_move:filepath")
+            .arg("--socket-timeout")
+            .arg("30")
+            .arg("--retries")
+            .arg("10")
+            .arg("--merge-output-format")
+            .arg("mp4")
+            .arg("-o")
+            .arg(dl.dir.join(format!("{vid}.%(ext)s")));
+        if dl.max_bytes > 0 {
+            cmd.arg("--max-filesize").arg(dl.max_bytes.to_string());
+        }
+        if let Some(cf) = cookiefile {
+            cmd.arg("--cookies").arg(cf);
+        }
+        if let Some(cb) = &self.config.cookies_from_browser {
+            cmd.arg("--cookies-from-browser").arg(cb);
+        }
+        cmd.arg(url);
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        let child = match dbs_connector_support::spawn_retrying_busy(&mut cmd) {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("youtube: download of {vid} failed to launch: {e}");
+                return None;
+            }
+        };
+        let timeout = Duration::from_secs(self.config.download_timeout);
+        let output = match run_with_watchdog(
+            move || child.wait_with_output(),
+            timeout,
+            &format!("youtube download {vid}"),
+            None,
+        ) {
+            Ok(o) if o.status.success() => o,
+            Ok(o) => {
+                eprintln!(
+                    "youtube: download of {vid} failed: yt-dlp exited with {}",
+                    o.status
+                );
+                return None;
+            }
+            Err(e) => {
+                eprintln!("youtube: download of {vid} failed: {e:?}");
+                return None;
+            }
+        };
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let path = PathBuf::from(stdout.lines().last()?.trim());
+        // `--max-filesize` only bites when the size is known up front.
+        if !dl.within_cap(&path) {
+            eprintln!("youtube: {vid} exceeds max_media_mb; discarded");
+            let _ = std::fs::remove_file(&path);
+            return None;
+        }
+        Some(path)
+    }
+
     /// Dumps one list and queues its items (deduplicated against every
     /// list seen so far) and, if it had any entries, its checkpoint. A
     /// list that fails to load is recorded in `progress.failed_lists`
@@ -302,21 +415,24 @@ impl YouTubeConnector {
         label: String,
         source_url: &str,
         playlist_end: Option<u32>,
-        cookiefile: Option<&str>,
+        run: &RunOpts<'_>,
         out: &mut EventQueue,
         progress: &mut ListProgress,
     ) {
-        match self.dump_list(&label, source_url, playlist_end, cookiefile) {
+        match self.dump_list(&label, source_url, playlist_end, run.cookiefile) {
             Ok((title, entries)) => {
                 let captured_at = dbs_core::iso_z(jiff::Timestamp::now());
                 let last = entries.len().saturating_sub(1);
                 for (i, e) in entries.iter().enumerate() {
                     let rec =
                         entry_record((i + 1) as u32, e, &label, title.as_deref(), &captured_at);
-                    if let Some(item) = to_item(&label, &rec) {
+                    if let Some(mut item) = to_item(&label, &rec) {
                         if progress.live_ids.contains(item.external_id()) {
                             eprintln!("youtube: skipping duplicate entry {}", item.external_id());
                         } else {
+                            if let Some(dl) = run.download {
+                                self.attach_download(dl, &mut item, run.cookiefile);
+                            }
                             progress.live_ids.insert(item.external_id().to_string());
                             out.push_back(Ok(FetchEvent::Item(item)));
                         }
@@ -338,6 +454,58 @@ impl YouTubeConnector {
             }
         }
     }
+}
+
+/// Per-run inputs shared by every list: auth and the opt-in download.
+struct RunOpts<'a> {
+    cookiefile: Option<&'a str>,
+    download: Option<&'a MediaDownload>,
+}
+
+/// Where and how large a video download may be; present only when the
+/// source opted in with `store_media`.
+struct MediaDownload {
+    dir: PathBuf,
+    /// Per-file cap in bytes; 0 = no cap.
+    max_bytes: u64,
+}
+
+impl MediaDownload {
+    fn within_cap(&self, path: &Path) -> bool {
+        path.metadata()
+            .is_ok_and(|m| m.len() > 0 && (self.max_bytes == 0 || m.len() <= self.max_bytes))
+    }
+
+    /// A finished earlier download of `vid` (never a `.part`/temp file).
+    fn existing(&self, vid: &str) -> Option<PathBuf> {
+        let prefix = format!("{vid}.");
+        std::fs::read_dir(&self.dir)
+            .ok()?
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .find(|p| {
+                let name = p
+                    .file_name()
+                    .map(|n| n.to_string_lossy())
+                    .unwrap_or_default();
+                name.starts_with(&prefix)
+                    && !["part", "ytdl", "temp"]
+                        .iter()
+                        .any(|x| name.ends_with(&format!(".{x}")))
+                    && self.within_cap(p)
+            })
+    }
+}
+
+/// The bare video id of a `<list>:<id>` item, if it is safe as a file
+/// name (yt-dlp ids are `[A-Za-z0-9_-]`).
+fn video_id_of(item: &BackupItem) -> Option<String> {
+    let id = item.external_id().split_once(':')?.1;
+    (!id.is_empty()
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+    .then(|| id.to_string())
 }
 
 /// Run-wide state carried across lists by [`YouTubeConnector::process_list`].
@@ -613,6 +781,12 @@ impl Connector for YouTubeConnector {
                     "default": 600,
                     "description": "Abandon a list extraction after this many seconds; the run continues with the list marked failed. 0 = no cap."
                 },
+                "download_timeout": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "default": 3600,
+                    "description": "With store_media on, abandon one video download after this many seconds (retried next run). 0 = no cap."
+                },
                 "cookies_from_browser": {
                     "type": "string",
                     "default": null,
@@ -643,6 +817,9 @@ impl Connector for YouTubeConnector {
         }
         if let Some(v) = u64_option(options, "extract_timeout")? {
             self.config.extract_timeout = v;
+        }
+        if let Some(v) = u64_option(options, "download_timeout")? {
+            self.config.download_timeout = v;
         }
         if let Some(v) = string_option(options, "cookies_from_browser")? {
             self.config.cookies_from_browser = Some(v);
@@ -688,6 +865,19 @@ impl Connector for YouTubeConnector {
             None
         };
 
+        // Opt-in: downloads happen only with `store_media` and a folder.
+        let download = match (ctx.store_media, ctx.download_dir.clone()) {
+            (true, Some(dir)) => Some(MediaDownload {
+                dir,
+                max_bytes: ctx.max_media_bytes,
+            }),
+            (true, None) => {
+                eprintln!("youtube: store_media is on but there is no download_dir; metadata only");
+                None
+            }
+            (false, _) => None,
+        };
+
         let mut targets: Vec<(String, String, Option<u32>)> = Vec::new();
         if self.config.history {
             targets.push((
@@ -718,7 +908,10 @@ impl Connector for YouTubeConnector {
                     label,
                     &source_url,
                     playlist_end,
-                    cookiefile.as_deref(),
+                    &RunOpts {
+                        cookiefile: cookiefile.as_deref(),
+                        download: download.as_ref(),
+                    },
                     out,
                     &mut progress,
                 );
@@ -1272,6 +1465,7 @@ exit 0"#
             "playlists",
             "max_history",
             "extract_timeout",
+            "download_timeout",
             "cookies_from_browser",
         ] {
             assert!(props.contains_key(key), "missing schema key: {key}");
@@ -1289,6 +1483,7 @@ exit 0"#
             ("playlists".to_string(), serde_json::json!(false)),
             ("max_history".to_string(), serde_json::json!(100)),
             ("extract_timeout".to_string(), serde_json::json!(30)),
+            ("download_timeout".to_string(), serde_json::json!(60)),
             (
                 "cookies_from_browser".to_string(),
                 serde_json::json!("firefox"),
@@ -1301,6 +1496,7 @@ exit 0"#
         assert!(!connector.config.playlists);
         assert_eq!(connector.config.max_history, 100);
         assert_eq!(connector.config.extract_timeout, 30);
+        assert_eq!(connector.config.download_timeout, 60);
         assert_eq!(
             connector.config.cookies_from_browser,
             Some("firefox".to_string())
@@ -1346,5 +1542,133 @@ exit 0"#
         let options = HashMap::from([("extract_timeout".to_string(), serde_json::json!(-1))]);
         let err = connector.configure(&options).unwrap_err();
         assert!(matches!(err, ConnectorError::Config(_)));
+    }
+
+    /// A fake `yt-dlp` that serves the list dumps and, for a download
+    /// (`--no-simulate`), writes `bytes` bytes to the `-o` template and
+    /// prints the path, logging each download call to `marker`.
+    #[cfg(unix)]
+    fn downloading_fake_yt_dlp(dir: &Path, marker: &Path, bytes: usize) -> std::path::PathBuf {
+        write_fake_yt_dlp(
+            dir,
+            "fake-yt-dlp.sh",
+            &format!(
+                r#"case "$*" in
+  *--no-simulate*)
+    echo "$*" >> "{marker}"
+    for a in "$@"; do [ "$p" = -o ] && out="$a"; p="$a"; done
+    f=$(echo "$out" | sed 's/%(ext)s/mp4/')
+    head -c {bytes} /dev/zero > "$f"
+    echo "$f"
+    ;;
+  *list=WL*) echo '{{"title":"Watch Later","entries":[{{"id":"v1","title":"One"}}]}}' ;;
+  *list=LL*) echo '{{"title":"Liked","entries":[{{"id":"v1","title":"One"}}]}}' ;;
+  *) echo '{{"entries":[]}}' ;;
+esac"#,
+                marker = marker.display(),
+            ),
+        )
+    }
+
+    #[cfg(unix)]
+    fn video_media(ev: &Result<FetchEvent, ConnectorError>) -> Option<Vec<MediaRef>> {
+        match ev {
+            Ok(FetchEvent::Item(i)) => Some(i.media.clone()),
+            _ => None,
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn default_run_downloads_nothing_even_with_a_download_dir() {
+        let dir = temp_dir("dl-off");
+        let marker = dir.join("calls");
+        let bin = downloading_fake_yt_dlp(&dir, &marker, 10);
+        let mut ctx = ctx_with(None);
+        ctx.download_dir = Some(dir.join("dl"));
+        let mut c = YouTubeConnector::new(config_with_browser_cookies())
+            .with_yt_dlp_bin(bin.to_string_lossy());
+        let evs = events(c.fetch(&ctx));
+        assert!(evs.iter().filter_map(video_media).count() >= 1);
+        assert!(
+            !marker.exists(),
+            "yt-dlp was asked to download without store_media"
+        );
+        assert!(!dir.join("dl").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn store_media_downloads_once_per_video_and_swaps_in_the_local_path() {
+        let dir = temp_dir("dl-on");
+        let marker = dir.join("calls");
+        let bin = downloading_fake_yt_dlp(&dir, &marker, 10);
+        let mut ctx = ctx_with(None);
+        ctx.store_media = true;
+        ctx.max_media_bytes = 1024;
+        ctx.download_dir = Some(dir.join("dl"));
+        let mut c = YouTubeConnector::new(config_with_browser_cookies())
+            .with_yt_dlp_bin(bin.to_string_lossy());
+        let medias: Vec<_> = events(c.fetch(&ctx))
+            .iter()
+            .filter_map(video_media)
+            .collect();
+        // v1 is in both Watch Later and Liked: two items, one download.
+        assert_eq!(medias.len(), 2);
+        let local = dir.join("dl").join("v1.mp4");
+        for m in &medias {
+            assert_eq!(m[0].url, local.to_string_lossy());
+            assert_eq!(m[0].filename.as_deref(), Some("v1.mp4"));
+        }
+        let calls = std::fs::read_to_string(&marker).unwrap();
+        assert_eq!(calls.lines().count(), 1);
+        assert!(calls.contains("--max-filesize 1024"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_over_cap_download_is_discarded_and_keeps_the_watch_url() {
+        let dir = temp_dir("dl-cap");
+        let marker = dir.join("calls");
+        let bin = downloading_fake_yt_dlp(&dir, &marker, 4096);
+        let mut ctx = ctx_with(None);
+        ctx.store_media = true;
+        ctx.max_media_bytes = 1024;
+        ctx.download_dir = Some(dir.join("dl"));
+        let mut c = YouTubeConnector::new(config_with_browser_cookies())
+            .with_yt_dlp_bin(bin.to_string_lossy());
+        let medias: Vec<_> = events(c.fetch(&ctx))
+            .iter()
+            .filter_map(video_media)
+            .collect();
+        assert!(!medias.is_empty());
+        assert!(medias[0][0]
+            .url
+            .starts_with("https://www.youtube.com/watch"));
+        assert!(!dir.join("dl").join("v1.mp4").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn store_media_without_a_download_dir_stays_metadata_only() {
+        let dir = temp_dir("dl-nodir");
+        let marker = dir.join("calls");
+        let bin = downloading_fake_yt_dlp(&dir, &marker, 10);
+        let mut ctx = ctx_with(None);
+        ctx.store_media = true;
+        let mut c = YouTubeConnector::new(config_with_browser_cookies())
+            .with_yt_dlp_bin(bin.to_string_lossy());
+        let _ = events(c.fetch(&ctx));
+        assert!(!marker.exists());
+    }
+
+    #[test]
+    fn video_id_of_rejects_path_unsafe_ids() {
+        let ok =
+            BackupItem::new("liked:abc_-1".to_string(), "video", serde_json::json!({})).unwrap();
+        assert_eq!(video_id_of(&ok).as_deref(), Some("abc_-1"));
+        let bad =
+            BackupItem::new("liked:../x".to_string(), "video", serde_json::json!({})).unwrap();
+        assert_eq!(video_id_of(&bad), None);
     }
 }

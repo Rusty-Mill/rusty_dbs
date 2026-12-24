@@ -31,6 +31,13 @@
 //! (`trash_high_watermark` reserved for parity with the cursor shape;
 //! trash is paged in full each poll — see [`RaindropConnector::poll_trash`]).
 //!
+//! **Opt-in media:** only when the source's `store_media` is on (and the
+//! engine supplies a `download_dir`) is each live bookmark's cover image
+//! also downloaded to `<download_dir>/<id>.<ext>`, skipped when larger
+//! than the source's `max_media_mb`. A failed or oversized cover keeps
+//! its URL reference. The default never fetches a cover. (Raindrop has
+//! no other media to cache: the page itself is the permanent copy below.)
+//!
 //! **Not ported:** `archive_permanent_copy` (an opt-in, Pro-tier-only
 //! feature that opportunistically downloads Raindrop's cached
 //! snapshot of a bookmark via a redirect-following, deliberately
@@ -47,6 +54,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashSet;
+use std::path::PathBuf;
 
 use dbs_connector_support::{step_fetch, EventQueue, Step};
 use dbs_core::{iso_z, parse_iso};
@@ -154,6 +162,7 @@ impl RaindropConnector {
         http: &RefCell<ManagedHttpClient>,
         token: &str,
         state: &mut CollectionState,
+        media: Option<&MediaDownload>,
         out: &mut EventQueue,
     ) -> Result<bool, ConnectorError> {
         let url = format!(
@@ -200,11 +209,14 @@ impl RaindropConnector {
                 state.max_created = created;
             }
             match self.to_item(raw, false) {
-                Ok(item) => {
+                Ok(mut item) => {
                     if !self.config.include_types.is_empty()
                         && !self.config.include_types.contains(&item.item_kind)
                     {
                         continue;
+                    }
+                    if let Some(dl) = media {
+                        dl.localize_cover(http, &mut item);
                     }
                     out.push_back(Ok(FetchEvent::Item(item)));
                 }
@@ -668,6 +680,19 @@ impl Connector for RaindropConnector {
             live_ids: full.then(HashSet::new),
             page: 0,
         });
+        let media = match (ctx.store_media, ctx.download_dir.clone()) {
+            (true, Some(dir)) => Some(MediaDownload {
+                dir,
+                max_bytes: ctx.max_media_bytes,
+            }),
+            (true, None) => {
+                eprintln!(
+                    "raindrop: store_media is on but there is no download_dir; metadata only"
+                );
+                None
+            }
+            (false, _) => None,
+        };
         let this = &*self;
 
         // One step = one page. Each page's items and checkpoint reach the
@@ -675,7 +700,7 @@ impl Connector for RaindropConnector {
         step_fetch(
             move |out| match std::mem::replace(&mut stage, Stage::Done) {
                 Stage::Collection(mut state) => {
-                    match this.collection_page(http, &token, &mut state, out) {
+                    match this.collection_page(http, &token, &mut state, media.as_ref(), out) {
                         Ok(true) => {
                             stage = Stage::Collection(state);
                             Step::More
@@ -718,6 +743,93 @@ impl Connector for RaindropConnector {
             },
         )
     }
+}
+
+/// Where and how large a cover download may be; present only when the
+/// source opted in with `store_media`.
+struct MediaDownload {
+    dir: PathBuf,
+    /// Per-file cap in bytes; 0 = no cap.
+    max_bytes: u64,
+}
+
+impl MediaDownload {
+    /// Downloads the item's cover (if any) and, on success, points its
+    /// image media at the local file. Best-effort: failure keeps the URL.
+    fn localize_cover(&self, http: &RefCell<ManagedHttpClient>, item: &mut BackupItem) {
+        let id = item.external_id().to_string();
+        let safe_id = !id.is_empty()
+            && id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+        let Some(media) = item.media.first_mut().filter(|_| safe_id) else {
+            return;
+        };
+        if !media.url.starts_with("http://") && !media.url.starts_with("https://") {
+            return;
+        }
+        let target = self.dir.join(format!("{id}.{}", cover_ext(&media.url)));
+        if !target.metadata().is_ok_and(|m| m.len() > 0) && !self.fetch(http, &media.url, &target) {
+            return;
+        }
+        media.filename = target.file_name().map(|n| n.to_string_lossy().into_owned());
+        media.url = target.to_string_lossy().into_owned();
+    }
+
+    fn fetch(
+        &self,
+        http: &RefCell<ManagedHttpClient>,
+        url: &str,
+        target: &std::path::Path,
+    ) -> bool {
+        let response = match http.borrow_mut().get(url) {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("raindrop: cover download failed for {url}: {e}");
+                return false;
+            }
+        };
+        if self.max_bytes > 0
+            && response
+                .content_length()
+                .is_some_and(|n| n > self.max_bytes)
+        {
+            eprintln!("raindrop: cover {url} exceeds max_media_mb; skipped");
+            return false;
+        }
+        let bytes = match response.bytes() {
+            Ok(b) => b,
+            Err(e) => {
+                eprintln!("raindrop: cover download failed for {url}: {e}");
+                return false;
+            }
+        };
+        if bytes.is_empty() || (self.max_bytes > 0 && bytes.len() as u64 > self.max_bytes) {
+            eprintln!("raindrop: cover {url} is empty or exceeds max_media_mb; skipped");
+            return false;
+        }
+        let written =
+            std::fs::create_dir_all(&self.dir).and_then(|()| std::fs::write(target, &bytes));
+        if let Err(e) = written {
+            eprintln!("raindrop: cover write failed for {}: {e}", target.display());
+            return false;
+        }
+        true
+    }
+}
+
+/// File extension for a cover URL: its path's extension when it looks
+/// like an image type, else `img`.
+fn cover_ext(url: &str) -> &'static str {
+    let path = url
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(url)
+        .to_ascii_lowercase();
+    ["jpg", "jpeg", "png", "webp", "gif", "svg"]
+        .into_iter()
+        .find(|e| path.ends_with(&format!(".{e}")))
+        .unwrap_or("img")
 }
 
 /// Per-run paging state for the main collection.
@@ -1282,5 +1394,113 @@ mod tests {
             HashMap::from([("include_types".to_string(), serde_json::json!(["link", 42]))]);
         let err = connector.configure(&options).unwrap_err();
         assert!(matches!(err, ConnectorError::Config(_)));
+    }
+
+    /// One page with a single bookmark whose cover lives on the mock
+    /// server, plus the empty terminating page.
+    fn cover_server(server: &mut mockito::ServerGuard, cover: &str) -> Vec<mockito::Mock> {
+        let mut raw = raindrop_json("7", "2024-01-02T00:00:00Z", "link");
+        raw["cover"] = serde_json::json!(format!("{}{cover}", server.url()));
+        let page0 = serde_json::json!({"items": [raw]});
+        vec![
+            server
+                .mock(
+                    "GET",
+                    mockito::Matcher::Regex(r"^/rest/v1/raindrops/0.*page=0.*".into()),
+                )
+                .with_body(page0.to_string())
+                .create(),
+            server
+                .mock(
+                    "GET",
+                    mockito::Matcher::Regex(r"^/rest/v1/raindrops/0.*page=1.*".into()),
+                )
+                .with_body(r#"{"items":[]}"#)
+                .create(),
+        ]
+    }
+
+    fn cover_media(evs: Vec<FetchEvent>) -> dbs_core::MediaRef {
+        evs.into_iter()
+            .find_map(|e| match e {
+                FetchEvent::Item(i) => i.media.into_iter().next(),
+                _ => None,
+            })
+            .expect("an item with media")
+    }
+
+    fn cover_dir(label: &str) -> PathBuf {
+        let d =
+            std::env::temp_dir().join(format!("dbs-raindrop-cover-{label}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        d
+    }
+
+    #[test]
+    fn default_run_never_fetches_the_cover() {
+        let mut server = mockito::Server::new();
+        let _pages = cover_server(&mut server, "/c.png");
+        let cover = server
+            .mock("GET", "/c.png")
+            .with_body("png")
+            .expect(0)
+            .create();
+        let dir = cover_dir("off");
+        let mut ctx = ctx_with("full", None, no_sleep_client(&server.url()), Some("t"));
+        ctx.download_dir = Some(dir.clone());
+        let mut c = RaindropConnector::new(RaindropConfig::default()).with_base_url(server.url());
+        let m = cover_media(events(c.fetch(&ctx)));
+        assert!(m.url.starts_with("http"));
+        cover.assert();
+        assert!(!dir.exists());
+    }
+
+    #[test]
+    fn store_media_downloads_the_cover_and_reuses_it() {
+        let mut server = mockito::Server::new();
+        let _pages = cover_server(&mut server, "/c.png");
+        let cover = server
+            .mock("GET", "/c.png")
+            .with_body("png-bytes")
+            .expect(1)
+            .create();
+        let dir = cover_dir("on");
+        let mut ctx = ctx_with("full", None, no_sleep_client(&server.url()), Some("t"));
+        ctx.store_media = true;
+        ctx.max_media_bytes = 1024;
+        ctx.download_dir = Some(dir.clone());
+        let mut c = RaindropConnector::new(RaindropConfig::default()).with_base_url(server.url());
+        let m = cover_media(events(c.fetch(&ctx)));
+        assert_eq!(m.url, dir.join("7.png").to_string_lossy());
+        assert_eq!(std::fs::read(dir.join("7.png")).unwrap(), b"png-bytes");
+        // A second run finds the file and does not hit the cover URL again.
+        let _ = events(c.fetch(&ctx));
+        cover.assert();
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn an_over_cap_cover_keeps_its_url() {
+        let mut server = mockito::Server::new();
+        let _pages = cover_server(&mut server, "/big.jpg");
+        let _cover = server
+            .mock("GET", "/big.jpg")
+            .with_body(vec![0u8; 4096])
+            .create();
+        let dir = cover_dir("cap");
+        let mut ctx = ctx_with("full", None, no_sleep_client(&server.url()), Some("t"));
+        ctx.store_media = true;
+        ctx.max_media_bytes = 1024;
+        ctx.download_dir = Some(dir.clone());
+        let mut c = RaindropConnector::new(RaindropConfig::default()).with_base_url(server.url());
+        let m = cover_media(events(c.fetch(&ctx)));
+        assert!(m.url.starts_with("http"));
+        assert!(!dir.join("7.jpg").exists());
+    }
+
+    #[test]
+    fn cover_ext_maps_image_paths_and_defaults_to_img() {
+        assert_eq!(cover_ext("https://x/a.JPG?w=1"), "jpg");
+        assert_eq!(cover_ext("https://rdl.ink/render/abc"), "img");
     }
 }
