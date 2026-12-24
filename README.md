@@ -22,14 +22,30 @@ Recent changes: [`RELEASE_NOTES.md`](./RELEASE_NOTES.md); older history is in
 
 ## Install the `dbs` CLI
 
-No prebuilt binaries are published yet; build from source (needs a Rust toolchain).
-`dbs capture` also needs the connector for the site, which `dbs` finds on `PATH`:
+Tagged releases publish archives for Linux (x86_64, arm64) and
+Windows (x86_64), each holding `dbs` and the raindrop, reddit and youtube connectors
+side by side, plus `SHA256SUMS`. There is no macOS build yet; use `cargo install`. On Linux:
+
+```bash
+curl -fsSL https://github.com/baileyrd/rusty_dbs/releases/latest/download/install.sh | sh
+dbs init                    # writes dbs.toml with the sources enabled
+dbs capture <source-name>   # log in on your own computer, then Import the file in the web UI
+```
+
+On Windows, unzip the release archive and put the folder on `PATH`. Docker
+(bundles Python, Playwright/Chromium and yt-dlp):
+
+```bash
+docker build -t dbs .
+docker run --rm -v dbs-data:/data -e RAINDROP_TOKEN=... dbs        # runs `dbs doctor`
+# Reddit/YouTube login needs a browser: run `dbs capture` on a desktop, then Import the file in the web UI.
+```
+
+Or build from source (needs a Rust toolchain):
 
 ```bash
 cargo install --git https://github.com/baileyrd/rusty_dbs dbs-cli \
   dbs-connector-raindrop dbs-connector-reddit dbs-connector-youtube
-dbs init                    # writes dbs.toml with the sources enabled
-dbs capture <source-name>   # log in on your own computer, then Import the file in the web UI
 ```
 
 `cargo install` installs only the crates you name, each into `~/.cargo/bin`
@@ -100,7 +116,7 @@ cargo run -p dbs-cli -- serve --allow-setup
 The `dbs` binary (`crates/dbs-cli`) is a thin renderer over `dbs-core`;
 every subcommand — `init`, `backup`, `status`, `history`, `items`, `stats`,
 `export`/`export-notes`/`export-profiles`/`export-wiki`, `verify`,
-`restore`, `decrypt`, `doctor`, `check-freshness`, `update-ytdlp`, `maintain`, `schedule`,
+`restore`, `decrypt`, `doctor`, `check-freshness`, `digest`, `update-ytdlp`, `maintain`, `schedule`,
 `serve`, `capture`, `sources`, `connectors`, `research`, `version` — is
 fully wired to real behavior. Run `dbs --help` or `dbs <subcommand>
 --help` for the full flag reference.

@@ -12,8 +12,11 @@ yet, so everything so far is under Unreleased.
 
 ### Added
 
-- Opt-in `store_media` downloads for YouTube (yt-dlp, capped by `max_media_mb`) and Raindrop (cover images). Default stays metadata-only.
-
+- Opt-in `store_media` downloads for YouTube (yt-dlp, capped by `max_media_mb`) and Raindrop (cover images). Default stays metadata-only. Items already backed up gain their media when a later run sees them again; Raindrop incremental runs do not revisit old bookmarks, so run `dbs backup <source> --force-full` once after turning it on.
+- **`dbs digest [--source NAME] [-o FILE] [--max-diff-lines 20] [--json]`** renders a Markdown change feed of each source's last run: added, edited (with line diffs), deleted-upstream and restored items. Counter-only churn is excluded (volatile fields never make a revision); deletions beyond `sweep_safety_fraction` of the source are withheld with a note. Read-only, no schema change.
+- **`dbs schedule --install | --uninstall | --status`** installs a user systemd timer, cron entry or
+  launchd agent running `backup --all --only-due` with absolute paths, `PATH`, the config dir's
+  `.env` and `Persistent=true` (`--time HH:MM`, `--backend`). Plain `dbs schedule` still prints snippets.
 - **`dbs check-freshness [--max-age 36h]`**: exits 1 when an enabled source has no success within the max age (or never ran); optional `--webhook-url` (default `[dbs] notify_url`) alert and `--ping-url` success ping, for cron/systemd dead-man monitoring. It opens the database read-only (never creates, backs up or migrates it, and never modifies the main file), but SQLite may create `-wal`/`-shm` sidecars beside a WAL database, so the directory must be writable.
 
 ### Removed

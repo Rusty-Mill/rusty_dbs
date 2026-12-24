@@ -366,6 +366,58 @@ pub(super) fn cmd_check_freshness(
     0
 }
 
+/// `dbs digest`: Markdown (or JSON) change feed of each source's last run,
+/// read-only. Exit 4 on a config/db/IO problem.
+#[inline(never)]
+pub(super) fn cmd_digest(
+    config_path: &Path,
+    source: Option<&str>,
+    out: Option<&Path>,
+    max_diff_lines: usize,
+    json_out: bool,
+) -> i32 {
+    let cfg = match load_config(config_path) {
+        Ok(cfg) => cfg,
+        Err(e) => return report_config_error(&e),
+    };
+    let storage = match SqliteStorage::open_readonly(&cfg.database_location()) {
+        Ok(s) => s,
+        Err(e) => return report_config_error(&e),
+    };
+    let runs = match storage.latest_run_changes(source) {
+        Ok(r) => r,
+        Err(e) => return report_config_error(&e),
+    };
+    let digests: Vec<_> = runs
+        .iter()
+        .map(|r| dbs_core::changefeed::build_digest(r, cfg.sweep_safety_fraction, max_diff_lines))
+        .collect();
+    let text = if json_out {
+        match serde_json::to_string_pretty(&digests) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("failed to encode digest as JSON: {e}");
+                return CONFIG_ERROR_EXIT_CODE;
+            }
+        }
+    } else {
+        dbs_core::changefeed::render_markdown(&digests)
+    };
+    match out {
+        Some(path) => match std::fs::write(path, &text) {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("failed to write {}: {e}", path.display());
+                CONFIG_ERROR_EXIT_CODE
+            }
+        },
+        None => {
+            println!("{text}");
+            0
+        }
+    }
+}
+
 /// Finds a Python interpreter on `PATH` to run `pip` through — this
 /// binary has no `sys.executable` of its own (it isn't running inside
 /// a Python process), and yt-dlp is only ever invoked as a subprocess

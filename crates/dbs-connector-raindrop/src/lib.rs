@@ -37,6 +37,8 @@
 //! than the source's `max_media_mb`. A failed or oversized cover keeps
 //! its URL reference. The default never fetches a cover. (Raindrop has
 //! no other media to cache: the page itself is the permanent copy below.)
+//! Incremental runs stop at the created watermark, so bookmarks backed up
+//! before `store_media` was turned on need one `--force-full` run.
 //!
 //! **Not ported:** `archive_permanent_copy` (an opt-in, Pro-tier-only
 //! feature that opportunistically downloads Raindrop's cached
