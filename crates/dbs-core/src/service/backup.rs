@@ -4,6 +4,7 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
+use super::budget::run_budgeted;
 use super::schedule::{choose_mode, vpn_guard_skip};
 use super::{run_status_str, BackupService, ConnectorRunOutcome, ProgressSink};
 use crate::cancel::CancelToken;
@@ -245,19 +246,30 @@ impl<'a> BackupService<'a> {
             .map(|w| crate::timeutil::minus_secs(w, self.config.default_overlap_seconds as i64));
         let runner = self.runner;
         let storage: &mut dyn Storage = self.storage;
-        let outcome = runner.run_connector_with_progress(
-            storage,
-            &rc,
-            run_id,
-            source.id,
-            name,
-            &chosen_mode,
-            cursor.as_ref(),
-            since,
-            opts.limit,
-            opts.cancel.as_ref(),
-            opts.on_progress,
-        );
+        let overlap = self.config.default_overlap_seconds as i64;
+        let outcome = run_budgeted(&sc.budget, opts.cancel.as_ref(), |cancel, n| {
+            // A retry resumes from whatever the earlier attempt committed.
+            let (cursor, since) = match n {
+                0 => (cursor.clone(), since),
+                _ => {
+                    let (c, w) = storage.load_cursor(source.id)?;
+                    (c, w.map(|w| crate::timeutil::minus_secs(w, overlap)))
+                }
+            };
+            runner.run_connector_with_progress(
+                storage,
+                &rc,
+                run_id,
+                source.id,
+                name,
+                &chosen_mode,
+                cursor.as_ref(),
+                since,
+                opts.limit,
+                cancel,
+                opts.on_progress,
+            )
+        });
         let finished_at = Timestamp::now();
 
         // Each cleanup step is best-effort and independent, mirroring
@@ -266,11 +278,6 @@ impl<'a> BackupService<'a> {
         let _ = self.storage.release_lock(source.id);
         let _ = self.storage.increment_run_count(source.id);
 
-        let outcome = outcome.unwrap_or_else(|e| ConnectorRunOutcome {
-            status: RunStatus::Failed,
-            error: Some(e.to_string()),
-            ..ConnectorRunOutcome::default()
-        });
         let cursor_after_json = outcome
             .cursor_after
             .as_ref()
@@ -937,6 +944,28 @@ mod tests {
 
         let history = service.history(Some("a"), 10).unwrap();
         assert_eq!(history[0]["status"], serde_json::Value::from("failed"));
+    }
+
+    #[test]
+    fn backup_source_retries_a_transient_failure_within_the_run() {
+        let mut sc = test_source_config("a", "raindrop");
+        sc.budget = crate::config::RunBudget {
+            max_retries: 2,
+            ..Default::default()
+        };
+        let sources = HashMap::from([("a".to_string(), sc)]);
+        let mut storage = FakeStorage::default();
+        let config = test_config(sources);
+        let registry = ConnectorRegistry::from_resolved([fake_connector("raindrop", true, true)]);
+        let runner = ScriptedRunner::failing("upstream is down");
+        let mut service = BackupService::new(&mut storage, &config, &registry, &runner);
+        let result = service
+            .backup_source("a", &BackupSourceOptions::default())
+            .unwrap();
+        assert_eq!(result.status, RunStatus::Failed);
+        assert_eq!(result.warnings.len(), 2, "{:?}", result.warnings);
+        assert!(result.error.unwrap().contains("upstream is down"));
+        assert_eq!(service.history(Some("a"), 10).unwrap().len(), 1);
     }
 
     #[test]
