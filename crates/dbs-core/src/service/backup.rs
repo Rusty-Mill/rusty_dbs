@@ -6,7 +6,7 @@ use std::sync::Mutex;
 
 use super::budget::run_budgeted;
 use super::schedule::{choose_mode, vpn_guard_skip};
-use super::{run_status_str, BackupService, ConnectorRunOutcome, ProgressSink};
+use super::{run_status_str, BackupService, ProgressSink};
 use crate::cancel::CancelToken;
 use crate::errors::{BackupRunError, ConnectorLoadError, DbsError};
 use crate::models::{ProgressEvent, ProgressPhase, RunResult, RunStatus};

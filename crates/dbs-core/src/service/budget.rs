@@ -277,7 +277,6 @@ mod tests {
     }
 
     #[test]
-    #[test]
     fn retries_stop_once_the_item_limit_is_spent() {
         let calls = Cell::new(0);
         run_budgeted(&budget(3), Some(10), None, |_, _, _| {
