@@ -207,7 +207,11 @@ pub struct Counts {
     pub revisions: u64,
 }
 
-/// Outcome of [`restore_drill`]. `ok` is the verdict; `problems` says why not.
+/// Outcome of [`restore_drill`]. `ok` is the verdict on the snapshot alone:
+/// `problems` means the snapshot itself is bad. `warnings` are about the
+/// comparison with the live database (unreadable, or fewer rows than the
+/// snapshot) and never fail the drill, so a damaged live DB cannot veto
+/// recovery.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DrillReport {
     pub snapshot: String,
@@ -216,6 +220,8 @@ pub struct DrillReport {
     pub snapshot_counts: Counts,
     pub live_counts: Option<Counts>,
     pub problems: Vec<String>,
+    #[serde(default)]
+    pub warnings: Vec<String>,
 }
 
 impl DrillReport {
@@ -253,10 +259,11 @@ fn integrity(path: &Path) -> Result<String, DbsError> {
         .map_err(|e| DbsError::Storage(format!("integrity_check: {e}")))
 }
 
-/// Restores `snapshot` into a temp DB, verifies it, and compares counts with
-/// `live` (when it exists). Errors are corruption or unreadable input; the
-/// report's `problems` list holds everything else (a snapshot with more rows
-/// than the live DB means the live DB lost data since).
+/// Verifies `snapshot` (encrypted ones are decrypted into a private temp
+/// dir first; plain ones are opened read-only in place) and compares counts
+/// with `live` when it exists. A corrupt snapshot is an error or a
+/// `problems` entry; the live comparison only ever adds `warnings`.
+/// Revision counts are not compared: pruning legitimately shrinks them.
 pub fn restore_drill(
     snapshot: &Path,
     passphrase: Option<&str>,
@@ -279,8 +286,15 @@ pub fn restore_drill(
 
     let integrity = integrity(target)?;
     let snapshot_counts = count_rows(target)?;
+    let mut warnings = Vec::new();
     let live_counts = match live {
-        Some(p) if p.is_file() => Some(count_rows(p)?),
+        Some(p) if p.is_file() => match count_rows(p) {
+            Ok(c) => Some(c),
+            Err(e) => {
+                warnings.push(format!("live database not compared: {e}"));
+                None
+            }
+        },
         _ => None,
     };
 
@@ -292,10 +306,9 @@ pub fn restore_drill(
         for (name, snap, now) in [
             ("sources", snapshot_counts.sources, l.sources),
             ("items", snapshot_counts.items, l.items),
-            ("revisions", snapshot_counts.revisions, l.revisions),
         ] {
             if snap > now {
-                problems.push(format!(
+                warnings.push(format!(
                     "snapshot has {snap} {name} but the live database only {now}"
                 ));
             }
@@ -308,6 +321,7 @@ pub fn restore_drill(
         snapshot_counts,
         live_counts,
         problems,
+        warnings,
     })
 }
 
@@ -483,10 +497,28 @@ mod tests {
         std::fs::write(&enc, tampered).unwrap();
         assert!(restore_drill(&enc, Some("pw"), None).is_err());
 
+        // Fewer live rows is a warning, not a failed snapshot.
         let small = d.join("small.db");
         make_db(&small, 1);
         let r = restore_drill(&live, None, Some(&small)).unwrap();
-        assert!(!r.ok());
-        assert!(r.problems[0].contains("items"));
+        assert!(r.ok());
+        assert!(r.warnings[0].contains("items"), "{:?}", r.warnings);
+
+        // A damaged live DB must not veto an intact snapshot.
+        let broken = d.join("broken.db");
+        std::fs::write(&broken, "not a database at all").unwrap();
+        let r = restore_drill(&live, None, Some(&broken)).unwrap();
+        assert!(r.ok());
+        assert!(r.warnings[0].contains("not compared"), "{:?}", r.warnings);
+
+        // Pruned live revisions are ordinary drift: no warning at all.
+        let pruned = d.join("pruned.db");
+        make_db(&pruned, 3);
+        Connection::open(&live)
+            .unwrap()
+            .execute("INSERT INTO item_revisions VALUES (1)", [])
+            .unwrap();
+        let r = restore_drill(&live, None, Some(&pruned)).unwrap();
+        assert!(r.ok() && r.warnings.is_empty(), "{:?}", r.warnings);
     }
 }
