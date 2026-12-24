@@ -94,6 +94,9 @@ impl<'a> BackupService<'a> {
                     file.flush().map_err(|e| {
                         DbsError::Storage(format!("failed to flush export file: {e}"))
                     })?;
+                    file.sync_all().map_err(|e| {
+                        DbsError::Storage(format!("failed to sync export file: {e}"))
+                    })?;
                     result
                 }
                 None => {
@@ -101,6 +104,9 @@ impl<'a> BackupService<'a> {
                     let result = exporter.write(&source, &mut file, query)?;
                     file.flush().map_err(|e| {
                         DbsError::Storage(format!("failed to flush export file: {e}"))
+                    })?;
+                    file.sync_all().map_err(|e| {
+                        DbsError::Storage(format!("failed to sync export file: {e}"))
                     })?;
                     result
                 }
@@ -164,6 +170,10 @@ impl<'a> BackupService<'a> {
                 )
             })
             .collect();
+        manifest.insert(
+            "export_schema_version".to_string(),
+            serde_json::Value::from(crate::export::EXPORT_SCHEMA_VERSION),
+        );
         manifest.insert(
             "connector_schema_versions".to_string(),
             serde_json::Value::Object(connector_schema_versions),
