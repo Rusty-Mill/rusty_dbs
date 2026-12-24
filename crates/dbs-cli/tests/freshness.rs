@@ -78,6 +78,19 @@ fn missing_database_is_a_config_error_and_is_not_created() {
 }
 
 #[test]
+fn check_never_modifies_the_main_database_file() {
+    let dir = temp_dir("bytes");
+    let config_path = write_config(&dir, "");
+    init_db(&dir, &config_path);
+    let db = dir.join("dbs.sqlite3");
+    let before = std::fs::read(&db).unwrap();
+    let out = run(&dir, &config_path, &["check-freshness"]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(std::fs::read(&db).unwrap(), before);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn no_enabled_sources_is_fresh_and_pings() {
     let dir = temp_dir("none");
     let config_path = write_config(&dir, "");

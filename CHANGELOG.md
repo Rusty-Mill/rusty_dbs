@@ -12,7 +12,7 @@ yet, so everything so far is under Unreleased.
 
 ### Added
 
-- **`dbs check-freshness [--max-age 36h]`**: exits 1 when an enabled source has no success within the max age (or never ran); optional `--webhook-url` (default `[dbs] notify_url`) alert and `--ping-url` success ping, for cron/systemd dead-man monitoring.
+- **`dbs check-freshness [--max-age 36h]`**: exits 1 when an enabled source has no success within the max age (or never ran); optional `--webhook-url` (default `[dbs] notify_url`) alert and `--ping-url` success ping, for cron/systemd dead-man monitoring. It opens the database read-only (never creates, backs up or migrates it, and never modifies the main file), but SQLite may create `-wal`/`-shm` sidecars beside a WAL database, so the directory must be writable.
 
 ### Removed
 
