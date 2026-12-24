@@ -14,3 +14,4 @@ dbs.toml
 exports/
 captures/
 *.har
+*storage_state*
