@@ -1439,3 +1439,49 @@ fn media_retry_keeps_other_blobs_and_bumps_last_changed_at() {
     );
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn duplicate_media_urls_keep_archived_bytes_when_refresh_has_none() {
+    let mut storage = open();
+    let source = storage.upsert_source("a", "t", "p", "{}", 1).unwrap();
+    let run_id = storage
+        .begin_run(source.id, "p", "incremental", None)
+        .unwrap();
+    let dir = std::env::temp_dir().join(format!("rusty_dbs_media_dup_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (a, b) = (dir.join("a.bin"), dir.join("b.bin"));
+    std::fs::write(&a, b"aaa").unwrap();
+    std::fs::write(&b, b"bbb").unwrap();
+    let entry = |p: &std::path::Path| {
+        serde_json::to_value(MediaRef {
+            url: p.to_string_lossy().into_owned(),
+            kind: "file".to_string(),
+            filename: None,
+            mime: None,
+            data: None,
+        })
+        .unwrap()
+    };
+    let mut first = prepared("e1", "h1");
+    first.media = vec![entry(&a)];
+    storage
+        .upsert_items(source.id, run_id, &[first], true, 0)
+        .unwrap();
+    // `a` vanishes; it is listed twice, and `b` brings new bytes.
+    std::fs::remove_file(&a).unwrap();
+    let mut second = prepared("e1", "h1");
+    second.media = vec![entry(&a), entry(&a), entry(&b)];
+    storage
+        .upsert_items(source.id, run_id, &[second], true, 0)
+        .unwrap();
+    let blobs: i64 = storage
+        .conn
+        .query_row(
+            "SELECT COUNT(*) FROM media WHERE data IS NOT NULL",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(blobs, 2, "both a (retained) and b (new) must hold bytes");
+    std::fs::remove_dir_all(&dir).ok();
+}

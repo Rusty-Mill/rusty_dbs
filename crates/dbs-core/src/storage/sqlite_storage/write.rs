@@ -254,6 +254,7 @@ fn brings_new_media(
 }
 
 /// Stored columns of an already-archived media blob.
+#[derive(Clone)]
 struct KeptBlob {
     local_path: Option<String>,
     sha: Option<String>,
@@ -309,6 +310,7 @@ pub(super) fn replace_media(
     }
     tx.execute("DELETE FROM media WHERE item_id=?1", params![item_id])
         .map_err(|e| storage_err("failed to clear existing media", e))?;
+    let mut seen: HashSet<String> = HashSet::new();
     for raw in &it.media {
         let m: MediaRef = serde_json::from_value(raw.clone())
             .map_err(|e| DbsError::Storage(format!("invalid media entry: {e}")))?;
@@ -324,8 +326,14 @@ pub(super) fn replace_media(
         };
         let mut fetched_at = data.as_ref().map(|_| now.to_string());
         let (mut data, mut byte_size, mut sha, mut local_path) = (data, byte_size, sha, local_path);
+        // A duplicate URL with no bytes of its own must not overwrite the
+        // row an earlier entry just wrote (`INSERT OR REPLACE` on url).
+        if data.is_none() && !seen.insert(m.url.clone()) {
+            continue;
+        }
+        seen.insert(m.url.clone());
         if data.is_none() {
-            if let Some(k) = kept.remove(&m.url) {
+            if let Some(k) = kept.get(&m.url).cloned() {
                 (data, byte_size, sha, local_path, fetched_at) =
                     (k.data, k.byte_size, k.sha, k.local_path, k.fetched_at);
             }
