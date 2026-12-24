@@ -65,6 +65,18 @@ impl Spec {
             "--only-due".into(),
         ]
     }
+    /// Rejects control characters (notably newlines), which would split
+    /// crontab/unit records, before anything is written.
+    fn check(&self) -> Result<(), String> {
+        let fields = [&self.exe, &self.config, &self.workdir, &self.log]
+            .map(|p| p.display().to_string())
+            .into_iter()
+            .chain([self.path_env.clone()]);
+        match fields.into_iter().find(|f| f.chars().any(char::is_control)) {
+            Some(f) => Err(format!("refusing to install: control character in {f:?}")),
+            None => Ok(()),
+        }
+    }
     fn env_file(&self) -> PathBuf {
         self.workdir.join(".env")
     }
@@ -77,12 +89,29 @@ pub(super) fn parse_time(s: &str) -> Option<(u8, u8)> {
     (h < 24 && m < 60).then_some((h, m))
 }
 
-fn sd_quote(s: &str) -> String {
-    if s.contains(char::is_whitespace) || s.contains('"') {
-        format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
-    } else {
-        s.to_string()
+/// Quotes `s` for a systemd unit value: always double-quoted, `\` and `"`
+/// escaped, `%` doubled; `exec` also doubles `$` (ExecStart expands variables).
+fn sd_quote(s: &str, exec: bool) -> String {
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '\\' | '"' => {
+                out.push('\\');
+                out.push(c);
+            }
+            '%' => out.push_str("%%"),
+            '$' if exec => out.push_str("$$"),
+            _ => out.push(c),
+        }
     }
+    out.push('"');
+    out
+}
+
+/// Path for `WorkingDirectory=`/`EnvironmentFile=`: no unquoting there, only
+/// `%` specifiers need escaping.
+fn sd_path(p: &Path) -> String {
+    p.display().to_string().replace('%', "%%")
 }
 
 fn sh_quote(s: &str) -> String {
@@ -98,15 +127,15 @@ fn xml(s: &str) -> String {
 pub(super) fn render_service(s: &Spec) -> String {
     let exec = std::iter::once(s.exe.display().to_string())
         .chain(s.args())
-        .map(|a| sd_quote(&a))
+        .map(|a| sd_quote(&a, true))
         .collect::<Vec<_>>()
         .join(" ");
     format!(
         "[Unit]\nDescription=Daily Backup System\n\n[Service]\nType=oneshot\n\
          WorkingDirectory={wd}\nEnvironment={path}\nEnvironmentFile=-{env}\nExecStart={exec}\n",
-        wd = sd_quote(&s.workdir.display().to_string()),
-        path = sd_quote(&format!("PATH={}", s.path_env)),
-        env = sd_quote(&s.env_file().display().to_string()),
+        wd = sd_path(&s.workdir),
+        path = sd_quote(&format!("PATH={}", s.path_env), false),
+        env = sd_path(&s.env_file()),
     )
 }
 
@@ -236,9 +265,13 @@ fn run(prog: &str, args: &[&str], stdin: Option<&str>) -> Result<String, String>
     }
 }
 
-/// `crontab -l`, treating "no crontab" as empty.
-fn read_crontab() -> String {
-    run("crontab", &["-l"], None).unwrap_or_default()
+/// `crontab -l`; only an explicit "no crontab" is an empty table, any other
+/// failure aborts so we never rewrite the table from a bad baseline.
+fn read_crontab() -> Result<String, String> {
+    match run("crontab", &["-l"], None) {
+        Err(e) if e.contains("no crontab") => Ok(String::new()),
+        other => other,
+    }
 }
 
 fn install(b: Backend, s: &Spec, home: &Path) -> Result<String, String> {
@@ -259,7 +292,7 @@ fn install(b: Backend, s: &Spec, home: &Path) -> Result<String, String> {
             ))
         }
         Backend::Cron => {
-            let new = merge_crontab(&read_crontab(), Some(&render_cron_line(s)));
+            let new = merge_crontab(&read_crontab()?, Some(&render_cron_line(s)));
             run("crontab", &["-"], Some(&new))?;
             Ok("installed crontab entry".into())
         }
@@ -293,7 +326,7 @@ fn uninstall(b: Backend, home: &Path) -> Result<String, String> {
             Ok("removed systemd units".into())
         }
         Backend::Cron => {
-            let new = merge_crontab(&read_crontab(), None);
+            let new = merge_crontab(&read_crontab()?, None);
             run("crontab", &["-"], Some(&new))?;
             Ok("removed crontab entry".into())
         }
@@ -325,17 +358,17 @@ fn status(b: Backend, home: &Path) -> String {
                 next.trim()
             )
         }
-        Backend::Cron => {
-            let line = read_crontab()
-                .lines()
-                .find(|l| l.contains(CRON_MARK))
-                .map(str::to_owned);
-            format!(
-                "cron: installed={}\n{}",
-                line.is_some(),
-                line.unwrap_or_default()
-            )
-        }
+        Backend::Cron => match read_crontab() {
+            Err(e) => format!("cron: unknown ({e})"),
+            Ok(t) => {
+                let line = t.lines().find(|l| l.contains(CRON_MARK));
+                format!(
+                    "cron: installed={}\n{}",
+                    line.is_some(),
+                    line.unwrap_or_default()
+                )
+            }
+        },
         Backend::Launchd => {
             let installed = plist_path(home).exists();
             let loaded = run("launchctl", &["list", LAUNCHD_LABEL], None).is_ok();
@@ -363,6 +396,11 @@ pub(super) fn cmd_schedule_manage(
         eprintln!("error: {msg}");
         CONFIG_ERROR_EXIT_CODE
     };
+    if interval != "daily" && interval != "hourly" {
+        return fail(format!(
+            "unrecognized --interval {interval:?}; expected \"daily\" or \"hourly\"."
+        ));
+    }
     let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
         return fail("HOME is not set".into());
     };
@@ -476,20 +514,46 @@ mod tests {
     fn service_sets_path_env_file_workdir_and_only_due() {
         let out = render_service(&spec());
         assert!(
-            out.contains("Environment=PATH=/opt/dbs/bin:/home/me/venv/bin:/usr/bin"),
+            out.contains("Environment=\"PATH=/opt/dbs/bin:/home/me/venv/bin:/usr/bin\""),
             "{out}"
         );
         assert!(
-            out.contains("EnvironmentFile=-\"/home/me/dbs data/.env\""),
+            out.contains("EnvironmentFile=-/home/me/dbs data/.env"),
             "{out}"
         );
+        assert!(out.contains("WorkingDirectory=/home/me/dbs data"), "{out}");
         assert!(
-            out.contains("WorkingDirectory=\"/home/me/dbs data\""),
+            out.contains("ExecStart=\"/opt/dbs/bin/dbs\" \"--config\" \"/home/me/dbs data/dbs.toml\" \"backup\" \"--all\" \"--only-due\""),
             "{out}"
         );
-        assert!(
-            out.contains("ExecStart=/opt/dbs/bin/dbs --config \"/home/me/dbs data/dbs.toml\" backup --all --only-due"),
-            "{out}"
+    }
+
+    #[test]
+    fn systemd_quoting_escapes_specifiers_variables_and_quotes() {
+        assert_eq!(sd_quote(r#"/a'b\c"d%e$f"#, true), r#""/a'b\\c\"d%%e$$f""#);
+        assert_eq!(sd_quote("$x%", false), r#""$x%%""#);
+    }
+
+    #[test]
+    fn control_characters_are_rejected() {
+        assert!(spec().check().is_ok());
+        let bad = Spec {
+            config: "/a\n* * * * * evil".into(),
+            ..spec()
+        };
+        assert!(bad.check().is_err());
+        let bad = Spec {
+            path_env: "/a\r/b".into(),
+            ..spec()
+        };
+        assert!(bad.check().is_err());
+    }
+
+    #[test]
+    fn invalid_interval_is_refused_before_any_side_effect() {
+        assert_eq!(
+            cmd_schedule_manage(Path::new("x.toml"), Action::Install, "bogus", None, None),
+            CONFIG_ERROR_EXIT_CODE
         );
     }
 
