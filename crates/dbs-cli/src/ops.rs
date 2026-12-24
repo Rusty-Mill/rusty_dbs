@@ -302,6 +302,9 @@ pub(super) fn cmd_doctor(config_path: &Path, json_out: bool) -> i32 {
 /// `dbs check-freshness`: exit 1 when any enabled source is stale or has
 /// never succeeded (webhook alert if configured); otherwise exit 0 and
 /// fire the optional success ping. Exit 4 on a config/argument problem.
+/// `inline(never)`: inlined into `main`'s giant match it pushed the
+/// Windows 1 MiB main-thread stack over the limit (CI overflow).
+#[inline(never)]
 pub(super) fn cmd_check_freshness(
     config_path: &Path,
     max_age: &str,
