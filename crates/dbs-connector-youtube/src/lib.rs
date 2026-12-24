@@ -404,7 +404,7 @@ impl YouTubeConnector {
                 return None;
             }
         };
-        let stdout = match wait_or_kill(&mut child, self.config.download_timeout)
+        let stdout = match wait_or_kill(&mut child, self.config.download_timeout, &stdout_path)
             .and_then(|()| read_capped(&stdout_path))
         {
             Ok(s) => s,
@@ -528,9 +528,16 @@ fn is_safe_ext(ext: &str) -> bool {
     !ext.is_empty() && ext.len() <= 8 && ext.chars().all(|c| c.is_ascii_alphanumeric())
 }
 
+/// Most stdout a download may print (it only prints one path).
+const STDOUT_CAP: u64 = 64 * 1024;
+
 /// Waits for `child` up to `timeout_secs` (0 = forever); on expiry kills
 /// and reaps it. `Ok` only on a successful exit.
-fn wait_or_kill(child: &mut std::process::Child, timeout_secs: u64) -> Result<(), String> {
+fn wait_or_kill(
+    child: &mut std::process::Child,
+    timeout_secs: u64,
+    stdout_path: &Path,
+) -> Result<(), String> {
     let deadline =
         (timeout_secs > 0).then(|| std::time::Instant::now() + Duration::from_secs(timeout_secs));
     let pgid = child.id();
@@ -542,6 +549,12 @@ fn wait_or_kill(child: &mut std::process::Child, timeout_secs: u64) -> Result<()
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err(format!("timed out after {timeout_secs}s"));
+            }
+            Ok(None) if std::fs::metadata(stdout_path).is_ok_and(|m| m.len() > STDOUT_CAP) => {
+                kill_group(pgid);
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("runaway stdout".to_string());
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(50)),
             Err(e) => return Err(e.to_string()),
@@ -572,13 +585,12 @@ fn kill_group(pgid: u32) {
 #[cfg(not(unix))]
 fn kill_group(_pgid: u32) {}
 
-/// The printed-path file, read at most 64 KiB (a runaway descendant
-/// can't make us buffer more).
+/// The printed-path file, read at most `STDOUT_CAP` bytes.
 fn read_capped(path: &Path) -> Result<String, String> {
     use std::io::Read;
     let mut buf = Vec::new();
     std::fs::File::open(path)
-        .and_then(|f| f.take(64 * 1024).read_to_end(&mut buf))
+        .and_then(|f| f.take(STDOUT_CAP).read_to_end(&mut buf))
         .map_err(|e| e.to_string())?;
     Ok(String::from_utf8_lossy(&buf).into_owned())
 }
@@ -1906,5 +1918,34 @@ esac"#,
         let _ = events(c.fetch(&ctx));
         std::thread::sleep(Duration::from_secs(4));
         assert!(!survived.exists(), "a descendant outlived the timeout");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn runaway_stdout_is_cut_off_and_the_download_discarded() {
+        let dir = temp_dir("dl-flood");
+        let bin = write_fake_yt_dlp(
+            &dir,
+            "fake-yt-dlp.sh",
+            r#"case "$*" in
+  *--no-simulate*) yes x | head -c 50000000; sleep 5 ;;
+  *list=WL*) echo '{"title":"WL","entries":[{"id":"v1","title":"One"}]}' ;;
+  *) echo '{"entries":[]}' ;;
+esac"#,
+        );
+        let mut ctx = ctx_with(None);
+        ctx.store_media = true;
+        ctx.download_dir = Some(dir.join("dl"));
+        let mut c = YouTubeConnector::new(config_with_browser_cookies())
+            .with_yt_dlp_bin(bin.to_string_lossy());
+        let start = std::time::Instant::now();
+        let medias: Vec<_> = events(c.fetch(&ctx))
+            .iter()
+            .filter_map(video_media)
+            .collect();
+        assert!(start.elapsed() < Duration::from_secs(4));
+        assert!(medias[0][0]
+            .url
+            .starts_with("https://www.youtube.com/watch"));
     }
 }
