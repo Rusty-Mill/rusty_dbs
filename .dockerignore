@@ -1,2 +1,16 @@
-target
 .git
+target
+.env
+.env.*
+dbs.toml
+*.db
+*.db-wal
+*.db-shm
+*.sqlite*
+*.key
+*.pem
+*session*
+*cookies*
+exports/
+captures/
+*.har
