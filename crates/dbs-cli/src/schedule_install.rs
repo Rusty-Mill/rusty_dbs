@@ -461,7 +461,7 @@ fn build_spec(
         .map_err(|e| format!("PATH: {e}"))?
         .to_string_lossy()
         .into_owned();
-    Ok(Spec {
+    let spec = Spec {
         exe,
         config,
         workdir,
@@ -470,7 +470,9 @@ fn build_spec(
         hour,
         minute,
         log: home.join("dbs.log"),
-    })
+    };
+    spec.check()?;
+    Ok(spec)
 }
 
 /// Dispatches `dbs schedule`: print snippets, or install/uninstall/status.
