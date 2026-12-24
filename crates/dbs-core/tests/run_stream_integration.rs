@@ -593,6 +593,31 @@ fn cancelling_before_the_handshake_is_interrupted_not_failed() {
     assert_eq!(outcome.error, None);
 }
 
+#[test]
+fn early_exit_before_the_handshake_stays_failed_even_with_a_cancel_token() {
+    let (mut storage, source_id) = open_storage_with_source();
+    let run_id = storage
+        .begin_run(source_id, "rusty_dbs:fixture", "incremental", None)
+        .unwrap();
+    // `no-output` exits at once without a handshake; the token never fires.
+    let rc = connector(&["no-output"], Capabilities::default());
+    let cancel = CancelToken::new();
+    let outcome = run_connector_subprocess(
+        &mut storage,
+        &rc,
+        wire_ctx(source_id, run_id, "incremental"),
+        0.5,
+        500,
+        Some(&cancel),
+    )
+    .unwrap();
+    assert!(matches!(outcome.status, dbs_core::RunStatus::Failed));
+    assert!(outcome
+        .error
+        .unwrap()
+        .contains("before writing its handshake"));
+}
+
 /// Regression for the bug where a connector's declared secret was
 /// resolved purely from the *process* environment — a value written to
 /// `.env` (the documented, `dbs init`-instructed, web-UI-"API
