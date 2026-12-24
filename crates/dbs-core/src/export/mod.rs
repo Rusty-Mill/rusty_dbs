@@ -23,11 +23,15 @@
 //! trait's.
 
 mod archive;
+mod bookmarks;
 mod csv;
+mod html;
 mod json;
+mod list;
 mod markdown;
 mod ndjson;
 pub(crate) mod obsidian;
+mod opml;
 mod wiki;
 
 use std::collections::HashMap;
@@ -40,12 +44,43 @@ use crate::export_profile::ExportProfile;
 use crate::storage::{ExportQuery, ItemRow};
 
 pub use archive::ArchiveExporter;
+pub use bookmarks::BookmarksExporter;
 pub use csv::CsvExporter;
+pub use html::HtmlExporter;
 pub use json::JsonExporter;
 pub use markdown::MarkdownExporter;
 pub use ndjson::NdjsonExporter;
 pub use obsidian::ObsidianExporter;
+pub use opml::OpmlExporter;
 pub use wiki::WikiExporter;
+
+/// Version of the exported-row contract documented in
+/// `docs/export-schema.md`. Bump it (and the doc) on any change to
+/// [`ITEM_FIELDS`] or to field meaning; adding an optional field is a
+/// minor change, removing/renaming one is breaking.
+pub const EXPORT_SCHEMA_VERSION: u32 = 1;
+
+/// Keys of every exported item row (ndjson/json), in the documented
+/// order. `raw` is additionally present unless `--no-raw`.
+pub const ITEM_FIELDS: &[&str] = &[
+    "source",
+    "type",
+    "external_id",
+    "item_kind",
+    "title",
+    "url",
+    "body",
+    "tags",
+    "created_at",
+    "updated_at",
+    "content_hash",
+    "revision",
+    "first_seen_at",
+    "last_seen_at",
+    "last_changed_at",
+    "deleted",
+    "deleted_at",
+];
 
 /// Summary of a completed export.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -110,6 +145,9 @@ pub fn get_exporter(format: &str) -> Result<Box<dyn Exporter>, DbsError> {
         "obsidian" => Ok(Box::new(ObsidianExporter)),
         "wiki" => Ok(Box::new(WikiExporter)),
         "archive" => Ok(Box::new(ArchiveExporter)),
+        "html" => Ok(Box::new(HtmlExporter)),
+        "bookmarks" => Ok(Box::new(BookmarksExporter)),
+        "opml" => Ok(Box::new(OpmlExporter)),
         other => Err(DbsError::Config(format!(
             "unknown export format {other:?}. Available: {:?}",
             available_formats()
@@ -121,8 +159,24 @@ pub fn get_exporter(format: &str) -> Result<Box<dyn Exporter>, DbsError> {
 /// exporter issue above lands.
 pub fn available_formats() -> Vec<&'static str> {
     vec![
-        "json", "ndjson", "csv", "markdown", "obsidian", "wiki", "archive",
+        "json",
+        "ndjson",
+        "csv",
+        "markdown",
+        "obsidian",
+        "wiki",
+        "archive",
+        "html",
+        "bookmarks",
+        "opml",
     ]
+}
+
+/// Formats that render a whole-library snapshot (link lists): an
+/// incremental slice of them would be a misleading partial page, so
+/// `--changed-since-last` refuses them.
+pub fn is_snapshot_format(format: &str) -> bool {
+    matches!(format, "html" | "bookmarks" | "opml")
 }
 
 #[cfg(test)]
@@ -183,7 +237,35 @@ mod tests {
     fn available_formats_lists_every_registered_format() {
         assert_eq!(
             available_formats(),
-            vec!["json", "ndjson", "csv", "markdown", "obsidian", "wiki", "archive"]
+            vec![
+                "json",
+                "ndjson",
+                "csv",
+                "markdown",
+                "obsidian",
+                "wiki",
+                "archive",
+                "html",
+                "bookmarks",
+                "opml"
+            ]
         );
+    }
+}
+
+#[cfg(test)]
+mod schema_contract_tests {
+    use super::*;
+
+    #[test]
+    fn doc_declares_the_current_schema_version_and_every_field() {
+        let doc = include_str!("../../../../docs/export-schema.md");
+        assert!(
+            doc.contains(&format!("**Schema version: {EXPORT_SCHEMA_VERSION}**")),
+            "docs/export-schema.md must declare version {EXPORT_SCHEMA_VERSION}"
+        );
+        for f in ITEM_FIELDS {
+            assert!(doc.contains(&format!("`{f}`")), "doc is missing field {f}");
+        }
     }
 }

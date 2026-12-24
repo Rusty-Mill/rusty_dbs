@@ -140,6 +140,10 @@ pub struct ExportQuery {
     pub include_deleted: bool,
     /// Only items whose link failed [`crate::linkcheck::STRIKES`] checks in a row.
     pub rotted: bool,
+    /// Incremental export: only rows whose `last_changed_at` is on/after
+    /// this, *including* soft-deleted ones (the tombstones). Overrides
+    /// `include_deleted`, since a deletion is itself a change.
+    pub changed_since: Option<Timestamp>,
     /// Only soft-deleted items (the "deleted upstream" view); wins over
     /// `include_deleted`.
     pub deleted_only: bool,
@@ -164,6 +168,7 @@ impl Default for ExportQuery {
             until_updated: None,
             include_deleted: false,
             rotted: false,
+            changed_since: None,
             deleted_only: false,
             include_revisions: false,
             include_raw: true,
