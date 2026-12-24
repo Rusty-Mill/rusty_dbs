@@ -384,8 +384,14 @@ impl YouTubeConnector {
             cmd.arg("--cookies-from-browser").arg(cb);
         }
         cmd.arg(url);
+        // stdout goes to a file, not a pipe: a lingering descendant
+        // holding a pipe open could otherwise block reading it forever.
+        let stdout_path = scratch.join("stdout.txt");
+        let stdout_file = std::fs::File::create(&stdout_path)
+            .map_err(|e| eprintln!("youtube: download of {vid} failed: {e}"))
+            .ok()?;
         cmd.stdin(Stdio::null())
-            .stdout(Stdio::piped())
+            .stdout(stdout_file)
             .stderr(Stdio::null());
         let mut child = match dbs_connector_support::spawn_retrying_busy(&mut cmd) {
             Ok(c) => c,
@@ -394,7 +400,9 @@ impl YouTubeConnector {
                 return None;
             }
         };
-        let stdout = match wait_or_kill(&mut child, self.config.download_timeout) {
+        let stdout = match wait_or_kill(&mut child, self.config.download_timeout)
+            .and_then(|()| std::fs::read_to_string(&stdout_path).map_err(|e| e.to_string()))
+        {
             Ok(s) => s,
             Err(why) => {
                 eprintln!("youtube: download of {vid} failed: {why}");
@@ -517,9 +525,8 @@ fn is_safe_ext(ext: &str) -> bool {
 }
 
 /// Waits for `child` up to `timeout_secs` (0 = forever); on expiry kills
-/// and reaps it. Returns its stdout on success.
-fn wait_or_kill(child: &mut std::process::Child, timeout_secs: u64) -> Result<String, String> {
-    use std::io::Read;
+/// and reaps it. `Ok` only on a successful exit.
+fn wait_or_kill(child: &mut std::process::Child, timeout_secs: u64) -> Result<(), String> {
     let deadline =
         (timeout_secs > 0).then(|| std::time::Instant::now() + Duration::from_secs(timeout_secs));
     let status = loop {
@@ -534,14 +541,11 @@ fn wait_or_kill(child: &mut std::process::Child, timeout_secs: u64) -> Result<St
             Err(e) => return Err(e.to_string()),
         }
     };
-    if !status.success() {
-        return Err(format!("yt-dlp exited with {status}"));
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("yt-dlp exited with {status}"))
     }
-    let mut out = String::new();
-    if let Some(mut so) = child.stdout.take() {
-        so.read_to_string(&mut out).map_err(|e| e.to_string())?;
-    }
-    Ok(out)
 }
 
 /// The bare video id of a `<list>:<id>` item, if it is safe as a file
@@ -1802,5 +1806,40 @@ esac"#,
         assert_eq!(dl.existing("v1"), None, "over the cap");
         std::fs::write(dir.join("v1.mp4"), b"ok").unwrap();
         assert_eq!(dl.existing("v1"), Some(dir.join("v1.mp4")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_descendant_holding_stdout_cannot_stall_a_finished_download() {
+        let dir = temp_dir("dl-orphan");
+        let bin = write_fake_yt_dlp(
+            &dir,
+            "fake-yt-dlp.sh",
+            r#"case "$*" in
+  *--no-simulate*)
+    for a in "$@"; do [ "$p" = -o ] && out="$a"; p="$a"; done
+    f=$(echo "$out" | sed 's/%(ext)s/mp4/')
+    echo hi > "$f"; echo "$f"
+    sleep 5 &
+    exit 0 ;;
+  *list=WL*) echo '{"title":"WL","entries":[{"id":"v1","title":"One"}]}' ;;
+  *) echo '{"entries":[]}' ;;
+esac"#,
+        );
+        let mut ctx = ctx_with(None);
+        ctx.store_media = true;
+        ctx.download_dir = Some(dir.join("dl"));
+        let mut c = YouTubeConnector::new(config_with_browser_cookies())
+            .with_yt_dlp_bin(bin.to_string_lossy());
+        let start = std::time::Instant::now();
+        let medias: Vec<_> = events(c.fetch(&ctx))
+            .iter()
+            .filter_map(video_media)
+            .collect();
+        assert!(
+            start.elapsed() < Duration::from_secs(4),
+            "blocked on the orphan"
+        );
+        assert!(medias[0][0].url.ends_with("v1.mp4"));
     }
 }
