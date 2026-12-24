@@ -509,7 +509,7 @@ fn is_valid_connector_type(s: &str) -> bool {
 /// half being separate). The read happens on a worker thread since a
 /// blocking `read_line` has no built-in deadline; `recv_timeout` on the
 /// result channel is what actually enforces `timeout`.
-pub(crate) fn spawn_and_read_handshake_line(
+fn spawn_and_read_handshake_line(
     candidate: &ConnectorCandidate,
     timeout: Duration,
 ) -> Result<String, String> {

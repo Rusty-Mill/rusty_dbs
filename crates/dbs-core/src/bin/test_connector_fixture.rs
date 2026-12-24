@@ -39,6 +39,9 @@
 //!   writing a `Done` line.
 //! - `run canary <n> <bad> [sweep]` — `n` items, the first `bad` without a
 //!   `title`, optionally a `ReconcileMarker` naming only the good ones, a `Checkpoint`, then `Done::Ok`.
+//! - `run flood` — writes items forever (a runaway connector).
+//! - `run env` — writes `Done::Ok`, but only when no `CARGO*` variable
+//!   leaked into its environment (otherwise it writes no terminal line).
 //! - `run hang` — writes one `Item`, flushes, then sleeps well past any
 //!   reasonable test timeout — for asserting a cancelled run actually
 //!   kills the child instead of waiting for it.
@@ -167,6 +170,14 @@ fn run_fixture(args: &mut dyn Iterator<Item = String>) {
                 },
             ))));
             write_line(&WireLine::Done(WireOutcome::Ok));
+        }
+        "flood" => loop {
+            write_line(&item("flood", serde_json::json!({})));
+        },
+        "env" => {
+            if !std::env::vars().any(|(k, _)| k.starts_with("CARGO")) {
+                write_line(&WireLine::Done(WireOutcome::Ok));
+            }
         }
         "hang" => {
             write_line(&item("item-0", serde_json::json!({})));

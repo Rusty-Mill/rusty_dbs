@@ -45,3 +45,11 @@ connector only when it equals `CURRENT_API_VERSION`.
   CHANGELOG names the new version.
 - `schema_version` is the connector's own item/cursor schema version, not the
   protocol's.
+
+## Safety of the check
+
+The binary runs with a scrubbed environment (only `PATH`, `SystemRoot`,
+`TMPDIR`, `TEMP`), one process for handshake and run, and its output is capped
+(1 MiB per line, 10,000 lines, 16 MiB) with a hard `--timeout`; exceeding any
+of them fails the `spawn` check and kills the child. It is not a sandbox: only
+check binaries you trust to execute.

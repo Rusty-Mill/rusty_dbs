@@ -7,14 +7,14 @@
 //! versioning policy lives in `docs/protocol.md`.
 
 use std::collections::HashSet;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use crate::models::FetchEvent;
-use crate::registry::{spawn_and_read_handshake_line, validate_contract, ConnectorCandidate};
+use crate::registry::validate_contract;
 use crate::run_stream::{WireLine, WireRunContext};
 use crate::Handshake;
 
@@ -145,52 +145,49 @@ fn check_items(h: &Handshake, lines: &[WireLine]) -> Result<(), String> {
     Ok(())
 }
 
+/// Longest accepted line, most accepted lines and most accepted bytes of a
+/// checked connector's stdout: past any of them the check fails and the
+/// child is killed, so a runaway connector cannot exhaust memory.
+const MAX_LINE_BYTES: u64 = 1 << 20;
+const MAX_LINES: usize = 10_000;
+const MAX_TOTAL_BYTES: usize = 16 << 20;
+
+/// Environment variables a checked connector may see. Everything else
+/// (tokens, `.env` leftovers) is dropped: an empty `secrets` map alone
+/// would not keep a third-party binary from reading the caller's env.
+const ENV_ALLOWLIST: [&str; 4] = ["PATH", "SystemRoot", "TMPDIR", "TEMP"];
+
 /// Spawns `command`, checks its handshake and, when `run`, a small
-/// `limit`ed incremental run with empty secrets and config. A run may
-/// legitimately end in a `done` error (no credentials); only the stream's
-/// shape is judged. `run` can touch the network, so it is opt-in.
+/// `limit`ed incremental run with empty secrets and config, all in ONE
+/// process (the first line is the handshake, the rest the stream). A run
+/// may legitimately end in a `done` error (no credentials); only the
+/// stream's shape is judged. `run` can touch the network, so it is opt-in.
 pub fn check_binary(command: &Path, args: &[String], run: bool, timeout: Duration) -> Report {
-    let candidate = ConnectorCandidate {
-        dist_name: "check".into(),
-        is_builtin: false,
-        command: command.to_path_buf(),
-        args: args.to_vec(),
-    };
-    let line = match spawn_and_read_handshake_line(&candidate, timeout) {
-        Ok(l) => l,
+    let mut report = Report::default();
+    let lines = match collect_lines(command, args, run.then(run_context), timeout) {
+        Ok(lines) => lines,
         Err(e) => {
-            let mut r = Report::default();
-            r.record("handshake.spawn", Err(e));
-            return r;
+            report.record("spawn", Err(e));
+            return report;
         }
     };
-    let (mut report, handshake) = check_handshake(&line);
-    let Some(h) = handshake.filter(|_| run && report.passed()) else {
+    let Some((first, rest)) = lines.split_first() else {
+        report.record(
+            "handshake.json",
+            Err("connector closed stdout before writing a handshake".into()),
+        );
         return report;
     };
-    match run_lines(command, args, timeout) {
-        Ok(lines) => report.checks.extend(check_stream(&h, &lines).checks),
-        Err(e) => {
-            report.record("stream.run", Err(e));
-        }
+    let (hs_report, handshake) = check_handshake(first);
+    report.checks.extend(hs_report.checks);
+    if let Some(h) = handshake.filter(|_| run && report.passed()) {
+        report.checks.extend(check_stream(&h, rest).checks);
     }
     report
 }
 
-/// Spawns the connector for a run and collects its stdout lines after the
-/// handshake, within `timeout` overall.
-fn run_lines(command: &Path, args: &[String], timeout: Duration) -> Result<Vec<String>, String> {
-    let mut child = crate::process::no_console_window(&mut Command::new(command))
-        .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| format!("failed to spawn: {e}"))?;
-    let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
-        return Err("subprocess pipes were not available".into());
-    };
-    let ctx = WireRunContext {
+fn run_context() -> WireRunContext {
+    WireRunContext {
         source_id: 0,
         source_name: "conformance".into(),
         cursor: None,
@@ -206,36 +203,108 @@ fn run_lines(command: &Path, args: &[String], timeout: Duration) -> Result<Vec<S
         config: Default::default(),
         http_timeout: 10.0,
         http_rate_limit_per_min: 0,
-    };
-    let sent = serde_json::to_string(&ctx)
-        .map_err(|e| e.to_string())
-        .and_then(|l| writeln!(stdin, "{l}").map_err(|e| format!("write context: {e}")));
-    drop(stdin);
-    let (tx, rx) = mpsc::channel();
+    }
+}
+
+/// Reads one bounded line; `Ok(None)` at EOF.
+fn read_bounded_line(reader: &mut impl BufRead) -> Result<Option<String>, String> {
+    let mut buf = Vec::new();
+    let n = reader
+        .take(MAX_LINE_BYTES + 1)
+        .read_until(b'\n', &mut buf)
+        .map_err(|e| format!("read stdout: {e}"))?;
+    if n == 0 {
+        return Ok(None);
+    }
+    if buf.len() as u64 > MAX_LINE_BYTES {
+        return Err(format!("line longer than {MAX_LINE_BYTES} bytes"));
+    }
+    Ok(Some(String::from_utf8_lossy(&buf).trim_end().to_string()))
+}
+
+/// Spawns the connector with a scrubbed environment, optionally writes a
+/// run context, and collects stdout lines (just the first without a
+/// context) within `timeout` overall and the size caps above.
+fn collect_lines(
+    command: &Path,
+    args: &[String],
+    ctx: Option<WireRunContext>,
+    timeout: Duration,
+) -> Result<Vec<String>, String> {
+    let mut cmd = Command::new(command);
+    cmd.args(args).env_clear();
+    for key in ENV_ALLOWLIST {
+        if let Some(v) = std::env::var_os(key) {
+            cmd.env(key, v);
+        }
+    }
+    let mut child = crate::process::no_console_window(&mut cmd)
+        .stdin(if ctx.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("failed to spawn: {e}"))?;
+    let result = drive(&mut child, ctx, timeout);
+    let _ = child.kill();
+    let _ = child.wait();
+    result
+}
+
+fn drive(
+    child: &mut std::process::Child,
+    ctx: Option<WireRunContext>,
+    timeout: Duration,
+) -> Result<Vec<String>, String> {
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or("subprocess stdout was not piped")?;
+    if let (Some(ctx), Some(mut stdin)) = (&ctx, child.stdin.take()) {
+        let line = serde_json::to_string(ctx).map_err(|e| e.to_string())?;
+        writeln!(stdin, "{line}").map_err(|e| format!("write context: {e}"))?;
+    }
+    let want_all = ctx.is_some();
+    let (tx, rx) = mpsc::sync_channel(64);
     std::thread::spawn(move || {
-        for line in BufReader::new(stdout).lines() {
-            if tx.send(line).is_err() {
+        let mut reader = BufReader::new(stdout);
+        loop {
+            let item = read_bounded_line(&mut reader);
+            let stop = !matches!(item, Ok(Some(_)));
+            if tx.send(item).is_err() || stop {
                 break;
             }
         }
     });
     let deadline = Instant::now() + timeout;
-    let mut lines = Vec::new();
-    let outcome = loop {
+    let (mut lines, mut total) = (Vec::new(), 0usize);
+    loop {
         let left = deadline.saturating_duration_since(Instant::now());
-        match rx.recv_timeout(left) {
-            Ok(Ok(l)) => lines.push(l),
-            Ok(Err(e)) => break Err(format!("read stdout: {e}")),
-            Err(mpsc::RecvTimeoutError::Disconnected) => break Ok(()),
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                break Err(format!("run timed out after {:.1}s", timeout.as_secs_f64()))
-            }
+        if left.is_zero() {
+            return Err(format!("timed out after {:.1}s", timeout.as_secs_f64()));
         }
-    };
-    let _ = child.kill();
-    let _ = child.wait();
-    sent?;
-    outcome?;
-    // The first line is the handshake the run spawn writes again.
-    Ok(lines.into_iter().skip(1).collect())
+        match rx.recv_timeout(left) {
+            Ok(Ok(Some(l))) => {
+                total += l.len();
+                lines.push(l);
+                if lines.len() > MAX_LINES || total > MAX_TOTAL_BYTES {
+                    return Err(format!(
+                        "output exceeds {MAX_LINES} lines / {MAX_TOTAL_BYTES} bytes"
+                    ));
+                }
+                if !want_all {
+                    return Ok(lines);
+                }
+            }
+            Ok(Ok(None)) => return Ok(lines),
+            Ok(Err(e)) => return Err(e),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                return Err(format!("timed out after {:.1}s", timeout.as_secs_f64()))
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(lines),
+        }
+    }
 }
