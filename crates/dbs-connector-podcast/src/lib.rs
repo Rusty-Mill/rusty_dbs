@@ -24,9 +24,15 @@
 //! feed enumeration would eventually soft-delete every old episode
 //! we backed up. Hence `supports_full_enumeration = false` and no
 //! [`ReconcileMarker`][dbs_core::ReconcileMarker], ever; what this
-//! connector has stored, it keeps. `supports_incremental` is also
-//! false — feeds are small and carry no reliable delta parameter, so
-//! every run simply re-reads each feed.
+//! connector has stored, it keeps. Incremental sync is
+//! HTTP-level: the cursor keeps each feed's `ETag`/`Last-Modified`
+//! (sent as a conditional GET; a 304 yields nothing, and `download_audio`
+//! turns it off so failed downloads retry) and the ids of its last window.
+//! A new window sharing no id with the last means the feed rolled past
+//! us, so the run warns of a possible gap (stderr and checkpoint note).
+//! Private, token-bearing feed URLs belong in the `PODCAST_PRIVATE_FEEDS`
+//! secret: they never reach logs, errors or the cursor (ids are
+//! stored as fingerprints).
 //!
 //! One broken feed of many is logged and skipped so the healthy feeds
 //! still make progress; only when *every* feed fails does the run
