@@ -43,14 +43,35 @@ fn io_err(what: &str, e: std::io::Error) -> DbsError {
     DbsError::Storage(format!("snapshot {what}: {e}"))
 }
 
-/// `dbs-20261224T125900Z.db` (`.db.enc` when `encrypted`).
+/// `dbs-20261224T125900123Z.db` (`.db.enc` when `encrypted`): UTC to the
+/// millisecond, so names sort chronologically and rarely collide (publishing
+/// never overwrites regardless).
 pub fn snapshot_name(now: jiff::Timestamp, encrypted: bool) -> String {
     let ext = if encrypted { EXT_ENC } else { EXT };
-    format!("{PREFIX}{}Z{ext}", now.strftime("%Y%m%dT%H%M%S"))
+    let ms = now.subsec_nanosecond() / 1_000_000;
+    format!("{PREFIX}{}{ms:03}Z{ext}", now.strftime("%Y%m%dT%H%M%S"))
 }
 
+/// Exactly what [`snapshot_name`] produces; anything else in the directory
+/// (`dbs-archive.db`, ...) is not ours to rotate.
 fn is_snapshot_name(name: &str) -> bool {
-    name.starts_with(PREFIX) && (name.ends_with(EXT) || name.ends_with(EXT_ENC))
+    let Some(rest) = name.strip_prefix(PREFIX) else {
+        return false;
+    };
+    let Some(stamp) = rest
+        .strip_suffix(EXT_ENC)
+        .or_else(|| rest.strip_suffix(EXT))
+    else {
+        return false;
+    };
+    let b = stamp.as_bytes();
+    b.len() == 19
+        && b[8] == b'T'
+        && b[18] == b'Z'
+        && b[..18]
+            .iter()
+            .enumerate()
+            .all(|(i, c)| i == 8 || c.is_ascii_digit())
 }
 
 /// Snapshots in `dir`, oldest first. A missing dir is empty.
@@ -67,6 +88,7 @@ pub fn list_snapshots(dir: &Path) -> Result<Vec<PathBuf>, DbsError> {
             p.file_name()
                 .and_then(|n| n.to_str())
                 .is_some_and(is_snapshot_name)
+                && std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file())
         })
         .collect();
     found.sort();
@@ -84,45 +106,82 @@ pub fn rotate(dir: &Path, keep: u32) -> Result<Vec<PathBuf>, DbsError> {
     Ok(doomed)
 }
 
-/// Takes one snapshot into `dir` via `write_plain` (which must create the
-/// file it is handed), optionally encrypts it, then rotates to `keep`.
+/// Owner-only (0700) directory created exclusively, removed with its
+/// contents on drop. Holds plaintext and unfinished files, so a crash or
+/// error never leaves them where a listing or another user can reach them.
+struct PrivateDir(PathBuf);
+
+impl PrivateDir {
+    fn create_in(parent: &Path, label: &str) -> Result<Self, DbsError> {
+        let path = parent.join(format!(
+            ".{label}-{}-{}",
+            std::process::id(),
+            jiff::Timestamp::now().as_nanosecond()
+        ));
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder
+            .create(&path)
+            .map_err(|e| io_err("staging dir", e))?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for PrivateDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Encrypts `plain` into `dest` (export format). `dest` must not exist.
+fn encrypt_file(plain: &Path, dest: &Path, passphrase: &str) -> Result<(), DbsError> {
+    let mut src = std::fs::File::open(plain).map_err(|e| io_err("open", e))?;
+    let out = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(dest)
+        .map_err(|e| io_err("create", e))?;
+    let mut writer = EncryptingWriter::new(out, passphrase)?;
+    std::io::copy(&mut src, &mut writer).map_err(|e| io_err("encrypt", e))?;
+    writer.finish()?.flush().map_err(|e| io_err("flush", e))
+}
+
+/// Takes one snapshot into `dir`: `write_plain` creates a plaintext database
+/// inside a private staging directory, which is optionally encrypted, then
+/// published with a hard link (atomic, never replaces an existing snapshot)
+/// and only then rotated. Any error leaves `dir` untouched.
 pub fn take(
     dir: &Path,
     keep: u32,
     passphrase: Option<&str>,
     write_plain: impl FnOnce(&Path) -> Result<u64, DbsError>,
 ) -> Result<SnapshotOutcome, DbsError> {
-    let now = jiff::Timestamp::now();
-    let plain = dir.join(snapshot_name(now, false));
-    let mut path = plain.clone();
+    std::fs::create_dir_all(dir).map_err(|e| io_err("create dir", e))?;
+    let staging = PrivateDir::create_in(dir, "staging")?;
+    let plain = staging.0.join("snapshot.db");
     let mut bytes = write_plain(&plain)?;
+    let mut ready = plain;
     if let Some(pass) = passphrase {
-        path = dir.join(snapshot_name(now, true));
-        if let Err(e) = encrypt_and_remove(&plain, &path, pass) {
-            let _ = std::fs::remove_file(&plain);
-            let _ = std::fs::remove_file(&path);
-            return Err(e);
-        }
-        bytes = std::fs::metadata(&path)
+        let enc = staging.0.join("snapshot.db.enc");
+        encrypt_file(&ready, &enc, pass)?;
+        std::fs::remove_file(&ready).map_err(|e| io_err("remove plaintext", e))?;
+        bytes = std::fs::metadata(&enc)
             .map_err(|e| io_err("stat", e))?
             .len();
+        ready = enc;
     }
+    #[cfg(unix)]
+    std::fs::set_permissions(&ready, std::os::unix::fs::PermissionsExt::from_mode(0o600))
+        .map_err(|e| io_err("chmod", e))?;
+    let path = dir.join(snapshot_name(jiff::Timestamp::now(), passphrase.is_some()));
+    std::fs::hard_link(&ready, &path).map_err(|e| io_err("publish", e))?;
     let removed = rotate(dir, keep)?.len();
     Ok(SnapshotOutcome {
         path,
         bytes,
         removed,
     })
-}
-
-/// Encrypts `plain` into `dest` (export format) and deletes `plain`.
-pub fn encrypt_and_remove(plain: &Path, dest: &Path, passphrase: &str) -> Result<(), DbsError> {
-    let mut src = std::fs::File::open(plain).map_err(|e| io_err("open", e))?;
-    let out = std::fs::File::create(dest).map_err(|e| io_err("create", e))?;
-    let mut writer = EncryptingWriter::new(out, passphrase)?;
-    std::io::copy(&mut src, &mut writer).map_err(|e| io_err("encrypt", e))?;
-    writer.finish()?.flush().map_err(|e| io_err("flush", e))?;
-    std::fs::remove_file(plain).map_err(|e| io_err("remove plaintext", e))
 }
 
 /// What one automatic snapshot produced.
@@ -188,15 +247,6 @@ fn integrity(path: &Path) -> Result<String, DbsError> {
         .map_err(|e| DbsError::Storage(format!("integrity_check: {e}")))
 }
 
-/// Removes its file on drop, so a failed drill never leaves a plaintext copy.
-struct TempFile(PathBuf);
-
-impl Drop for TempFile {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-    }
-}
-
 /// Restores `snapshot` into a temp DB, verifies it, and compares counts with
 /// `live` (when it exists). Errors are corruption or unreadable input; the
 /// report's `problems` list holds everything else (a snapshot with more rows
@@ -208,20 +258,18 @@ pub fn restore_drill(
 ) -> Result<DrillReport, DbsError> {
     let encrypted = crate::crypto::is_encrypted(snapshot);
     let tmp;
-    let target: &Path = if encrypted {
+    let target: PathBuf = if encrypted {
         let pass = passphrase.ok_or_else(|| {
             DbsError::Config("snapshot is encrypted: a passphrase is required".to_string())
         })?;
-        tmp = TempFile(std::env::temp_dir().join(format!(
-            "dbs-drill-{}-{}.db",
-            std::process::id(),
-            jiff::Timestamp::now().as_nanosecond()
-        )));
-        decrypt_file(snapshot, &tmp.0, pass)?;
-        &tmp.0
+        tmp = PrivateDir::create_in(&std::env::temp_dir(), "dbs-drill")?;
+        let plain = tmp.0.join("restored.db");
+        decrypt_file(snapshot, &plain, pass)?;
+        plain
     } else {
-        snapshot
+        snapshot.to_path_buf()
     };
+    let target = target.as_path();
 
     let integrity = integrity(target)?;
     let snapshot_counts = count_rows(target)?;
@@ -287,19 +335,36 @@ mod tests {
     fn names_sort_chronologically_and_flag_encryption() {
         let a = snapshot_name("2026-01-02T03:04:05Z".parse().unwrap(), false);
         let b = snapshot_name("2026-01-02T03:04:06Z".parse().unwrap(), true);
-        assert_eq!(a, "dbs-20260102T030405Z.db");
-        assert_eq!(b, "dbs-20260102T030406Z.db.enc");
+        assert_eq!(a, "dbs-20260102T030405000Z.db");
+        assert_eq!(b, "dbs-20260102T030406000Z.db.enc");
+        assert!(is_snapshot_name(&a) && is_snapshot_name(&b));
+        for bad in [
+            "dbs-archive.db",
+            "dbs-manual.db.enc",
+            "dbs-1.db",
+            "x-20260102T030405000Z.db",
+        ] {
+            assert!(!is_snapshot_name(bad), "{bad}");
+        }
         assert!(a < b);
     }
 
     #[test]
     fn rotate_keeps_newest_and_ignores_foreign_files() {
         let d = dir("rotate");
-        for n in ["dbs-1.db", "dbs-2.db.enc", "dbs-3.db", "notes.txt"] {
+        let n1 = "dbs-20260101T000000000Z.db";
+        for n in [
+            n1,
+            "dbs-20260102T000000000Z.db.enc",
+            "dbs-20260103T000000000Z.db",
+            "notes.txt",
+            "dbs-archive.db",
+        ] {
             std::fs::write(d.join(n), "x").unwrap();
         }
         let removed = rotate(&d, 2).unwrap();
-        assert_eq!(removed, vec![d.join("dbs-1.db")]);
+        assert_eq!(removed, vec![d.join(n1)]);
+        assert!(d.join("dbs-archive.db").exists());
         assert_eq!(list_snapshots(&d).unwrap().len(), 2);
         assert!(d.join("notes.txt").exists());
         assert!(rotate(&d, 0).unwrap().len() == 1, "keep 0 still keeps one");
@@ -309,16 +374,49 @@ mod tests {
     #[test]
     fn take_writes_encrypts_and_rotates() {
         let d = dir("take");
-        std::fs::write(d.join("dbs-0.db"), "old").unwrap();
+        std::fs::write(d.join("dbs-20200101T000000000Z.db"), "old").unwrap();
         let out = take(&d, 1, Some("pw"), |p| {
             make_db(p, 2);
             Ok(1)
         })
         .unwrap();
+        let leftovers = std::fs::read_dir(&d).unwrap().count();
+        assert_eq!(leftovers, 1, "staging dir and plaintext must be gone");
         assert!(out.path.to_string_lossy().ends_with(".db.enc"));
         assert_eq!(out.removed, 1);
         assert_eq!(list_snapshots(&d).unwrap(), vec![out.path.clone()]);
         assert!(restore_drill(&out.path, Some("pw"), None).unwrap().ok());
+    }
+
+    #[test]
+    fn failed_write_publishes_nothing_and_keeps_old_snapshots() {
+        let d = dir("fail-take");
+        let old = d.join("dbs-20200101T000000000Z.db");
+        std::fs::write(&old, "old").unwrap();
+        let r = take(&d, 1, None, |p| {
+            std::fs::write(p, "partial").unwrap();
+            Err(DbsError::Storage("boom".into()))
+        });
+        assert!(r.is_err());
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1);
+        assert!(old.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn staging_dir_is_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = dir("perm");
+        take(&d, 1, None, |p| {
+            let mode = std::fs::metadata(p.parent().unwrap())
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o077, 0, "staging dir mode {mode:o}");
+            make_db(p, 1);
+            Ok(1)
+        })
+        .unwrap();
     }
 
     #[test]
@@ -333,8 +431,7 @@ mod tests {
         assert_eq!(r.snapshot_counts.items, 3);
 
         let enc = d.join("dbs-a.db.enc");
-        encrypt_and_remove(&snap, &enc, "pw").unwrap();
-        assert!(!snap.exists());
+        encrypt_file(&snap, &enc, "pw").unwrap();
         let r = restore_drill(&enc, Some("pw"), Some(&live)).unwrap();
         assert!(r.ok() && r.encrypted);
     }
@@ -354,7 +451,7 @@ mod tests {
         assert!(restore_drill(&bad, None, Some(&live)).is_err());
 
         let enc = d.join("dbs-a.db.enc");
-        encrypt_and_remove(&snap, &enc, "pw").unwrap();
+        encrypt_file(&snap, &enc, "pw").unwrap();
         assert!(restore_drill(&enc, Some("nope"), None).is_err());
         assert!(restore_drill(&enc, None, None).is_err());
         let mut tampered = std::fs::read(&enc).unwrap();
