@@ -1290,8 +1290,6 @@ fn latest_run_changes_reports_edits_and_soft_deletes_of_the_last_run() {
         .finish_run(r2, "success", &BatchResult::default(), 2, None, None, &[])
         .unwrap();
 
-    // Retention must not shrink the deletion denominator.
-    storage.prune_revisions(src.id, 1).unwrap();
     let runs = storage.latest_run_changes(None).unwrap();
     assert_eq!(runs.len(), 1);
     assert_eq!((runs[0].run_id, runs[0].known_before), (r2, 2));
@@ -1304,4 +1302,7 @@ fn latest_run_changes_reports_edits_and_soft_deletes_of_the_last_run() {
         .iter()
         .any(|l| l.starts_with("+") && l.contains("new")));
     assert!(storage.latest_run_changes(Some("nope")).unwrap().is_empty());
+    // Retention must not shrink the deletion denominator.
+    storage.prune_revisions(src.id, 1).unwrap();
+    assert_eq!(storage.latest_run_changes(None).unwrap()[0].known_before, 2);
 }
