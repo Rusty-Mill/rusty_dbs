@@ -185,6 +185,7 @@ pub(super) fn cmd_items(
     since: Option<String>,
     until: Option<String>,
     include_deleted: bool,
+    rotted: bool,
     limit: u32,
     offset: u32,
     json_out: bool,
@@ -255,6 +256,7 @@ pub(super) fn cmd_items(
         since: since_dt,
         until: until_dt,
         include_deleted,
+        rotted,
         ..Default::default()
     };
     let (rows, total) = match service.browse_items(&query, search.as_deref(), limit, offset) {

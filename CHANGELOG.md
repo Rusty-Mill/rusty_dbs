@@ -12,6 +12,7 @@ yet, so everything so far is under Unreleased.
 
 ### Added
 
+- **`dbs check-links`** (link-rot sentinel, schema v7 `item_health`): rotating, per-host rate-limited HEAD checks of saved URLs (`-n 100`, `--recheck-after 7d`, `--delay-secs 2`, `--skip-host`). Only 404/410 and connect failures are strikes; two in a row mark a link rotted (`dbs items --rotted`, the Library "Rotted" chip, `/api/items?rotted=true`). Private/local hosts are never contacted, including via redirects; a run that sees 5 unreachable hosts in a row aborts without recording (offline guard). `--snapshot-dir DIR` clips a newly rotted page with `dbs-clip` if it can still be fetched; `--wayback` (off by default, sends the URL to archive.org) falls back to the newest Wayback capture. Not part of `backup`.
 - **`dbs schedule --install | --uninstall | --status`** installs a user systemd timer, cron entry or
   launchd agent running `backup --all --only-due` with absolute paths, `PATH`, the config dir's
   `.env` and `Persistent=true` (`--time HH:MM`, `--backend`). Plain `dbs schedule` still prints snippets.

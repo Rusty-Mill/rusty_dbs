@@ -724,6 +724,7 @@ function browseFilterValues() {
     since: $("#browse-since").value.trim(),
     until: $("#browse-until").value.trim(),
     deleted: $("#browse-deleted").classList.contains("on"),
+    rotted: $("#browse-rotted").classList.contains("on"),
   };
 }
 
@@ -737,6 +738,7 @@ function browseParams({ source = null, limit = BROWSE_LIMIT, offset = browseOffs
   if (f.since) qs.set("since", f.since);
   if (f.until) qs.set("until", f.until);
   if (f.deleted) qs.set("include_deleted", "true");
+  if (f.rotted) qs.set("rotted", "true");
   qs.set("limit", limit);
   qs.set("offset", offset);
   return qs;
@@ -896,13 +898,13 @@ $$("#browse-view-toggle button").forEach((b) =>
   b.addEventListener("click", () => setLibView(b.dataset.view)));
 $("#refresh-browse").addEventListener("click", () => { loadBrowseChips(); loadBrowseMetrics(); loadBrowse(); });
 $("#browse-filters").addEventListener("submit", (e) => { e.preventDefault(); browseOffset = 0; loadBrowse(); });
-$("#browse-deleted").addEventListener("click", (e) => {
+["#browse-deleted", "#browse-rotted"].forEach((id) => $(id).addEventListener("click", (e) => {
   const chip = e.currentTarget;
   chip.classList.toggle("on");
   chip.setAttribute("aria-pressed", chip.classList.contains("on") ? "true" : "false");
   browseOffset = 0;
   loadBrowse();
-});
+}));
 $("#browse-prev").addEventListener("click", () => { browseOffset = Math.max(0, browseOffset - BROWSE_LIMIT); loadBrowse(); });
 $("#browse-next").addEventListener("click", () => { browseOffset += BROWSE_LIMIT; loadBrowse(); });
 

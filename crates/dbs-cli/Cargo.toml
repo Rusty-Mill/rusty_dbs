@@ -23,6 +23,7 @@ jiff = { version = "1", default-features = false, features = ["std"] }
 clap = { version = "4", features = ["derive", "env"] }
 ctrlc = "3"
 dbs-books = { path = "../dbs-books" }
+dbs-clip = { path = "../dbs-clip" }
 dbs-connector-humble = { path = "../dbs-connector-humble" }
 dbs-core = { path = "../dbs-core" }
 dbs-research = { path = "../dbs-research", optional = true }

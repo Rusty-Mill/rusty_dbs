@@ -138,6 +138,8 @@ pub struct ExportQuery {
     pub since_updated: Option<Timestamp>,
     pub until_updated: Option<Timestamp>,
     pub include_deleted: bool,
+    /// Only items whose link failed [`crate::linkcheck::STRIKES`] checks in a row.
+    pub rotted: bool,
     /// Read only by the archive exporter.
     pub include_revisions: bool,
     /// Whether `iter_items`/`iter_revisions` include each row's raw
@@ -158,6 +160,7 @@ impl Default for ExportQuery {
             since_updated: None,
             until_updated: None,
             include_deleted: false,
+            rotted: false,
             include_revisions: false,
             include_raw: true,
             wiki_grouping: "topic".to_string(),

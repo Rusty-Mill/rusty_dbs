@@ -47,6 +47,7 @@ mod backup;
 mod books;
 mod export;
 mod inspect;
+mod linkcheck;
 mod ops;
 mod schedule_install;
 mod serve;
@@ -56,6 +57,7 @@ use backup::*;
 use books::*;
 use export::*;
 use inspect::*;
+use linkcheck::*;
 use ops::*;
 use schedule_install::*;
 use serve::*;
@@ -195,6 +197,9 @@ enum Command {
         until: Option<String>,
         #[arg(long)]
         include_deleted: bool,
+        /// Only items whose link failed two checks in a row (`dbs check-links`).
+        #[arg(long)]
+        rotted: bool,
         /// Page size.
         #[arg(long, short = 'n', default_value_t = 50)]
         limit: u32,
@@ -362,6 +367,33 @@ enum Command {
         /// GET this URL when everything is fresh (dead-man ping).
         #[arg(long = "ping-url")]
         ping_url: Option<String>,
+        /// Emit JSON.
+        #[arg(long = "json")]
+        json_out: bool,
+    },
+    /// Check saved links for rot (rotating, rate-limited HEAD requests).
+    #[command(name = "check-links")]
+    CheckLinks {
+        /// Most links to check this run (the rotation resumes next run).
+        #[arg(long, short = 'n', default_value_t = 100)]
+        limit: u32,
+        /// Recheck a link once its last check is older than this (12h, 7d).
+        #[arg(long = "recheck-after", default_value = "7d")]
+        recheck_after: String,
+        /// Seconds between two requests to the same host.
+        #[arg(long = "delay-secs", default_value_t = 2)]
+        delay_secs: u64,
+        /// Never contact this host or its subdomains (repeatable). Private
+        /// and local hosts are always skipped.
+        #[arg(long = "skip-host")]
+        skip_host: Vec<String>,
+        /// Clip each newly rotted page here as <item id>.md, if it can still be fetched.
+        #[arg(long = "snapshot-dir")]
+        snapshot_dir: Option<PathBuf>,
+        /// Also try the Wayback Machine for a snapshot. Sends the rotted
+        /// URL to archive.org; off by default.
+        #[arg(long)]
+        wayback: bool,
         /// Emit JSON.
         #[arg(long = "json")]
         json_out: bool,
@@ -584,6 +616,7 @@ fn run() -> i32 {
             since,
             until,
             include_deleted,
+            rotted,
             limit,
             offset,
             json_out,
@@ -596,6 +629,7 @@ fn run() -> i32 {
             since,
             until,
             include_deleted,
+            rotted,
             limit,
             offset,
             json_out,
@@ -695,6 +729,26 @@ fn run() -> i32 {
             ping_url,
             json_out,
         } => cmd_check_freshness(&cli.config, &max_age, webhook_url, ping_url, json_out),
+        Command::CheckLinks {
+            limit,
+            recheck_after,
+            delay_secs,
+            skip_host,
+            snapshot_dir,
+            wayback,
+            json_out,
+        } => cmd_check_links(
+            &cli.config,
+            CheckLinksArgs {
+                limit,
+                recheck_after,
+                delay_secs,
+                skip_hosts: skip_host,
+                snapshot_dir,
+                wayback,
+                json_out,
+            },
+        ),
         Command::Doctor { json_out } => cmd_doctor(&cli.config, json_out),
         Command::UpdateYtdlp { dry_run } => cmd_update_ytdlp(dry_run),
         Command::Maintain {
