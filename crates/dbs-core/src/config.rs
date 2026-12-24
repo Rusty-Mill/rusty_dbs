@@ -519,7 +519,17 @@ pub fn load_config(path: &Path) -> Result<Config, DbsError> {
 
     let canary = crate::canary::Canary {
         threshold: as_f64_or(table_get(&dbs_section, "canary_threshold"), 0.2),
-        min_items: u64::from(as_u32_or(table_get(&dbs_section, "canary_min_items"), 20)),
+        min_items: match table_get(&dbs_section, "canary_min_items") {
+            None => 20,
+            Some(v) => v
+                .as_integer()
+                .and_then(|n| u64::try_from(n).ok())
+                .ok_or_else(|| {
+                    DbsError::Config(format!(
+                        "canary_min_items must be a non-negative integer, not {v}"
+                    ))
+                })?,
+        },
     };
     if !(0.0..=1.0).contains(&canary.threshold) {
         return Err(DbsError::Config(format!(
@@ -714,6 +724,8 @@ database = \"dbs.sqlite3\"
             let err = load_config(&file.path).unwrap_err();
             assert!(matches!(err, DbsError::Config(_)), "{bad}");
         }
+        let neg = write_temp_toml("[dbs]\ncanary_min_items = -1\n");
+        assert!(load_config(&neg.path).is_err());
         let ok = write_temp_toml("[dbs]\ncanary_threshold = 1.0\n");
         assert!(load_config(&ok.path).is_ok());
     }
