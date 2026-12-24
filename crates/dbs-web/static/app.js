@@ -724,6 +724,7 @@ function browseFilterValues() {
     since: $("#browse-since").value.trim(),
     until: $("#browse-until").value.trim(),
     deleted: $("#browse-deleted").classList.contains("on"),
+    only: $("#browse-gone").classList.contains("on"),
   };
 }
 
@@ -736,7 +737,8 @@ function browseParams({ source = null, limit = BROWSE_LIMIT, offset = browseOffs
   if (f.q) qs.set("q", f.q);
   if (f.since) qs.set("since", f.since);
   if (f.until) qs.set("until", f.until);
-  if (f.deleted) qs.set("include_deleted", "true");
+  if (f.only) qs.set("deleted_only", "true");
+  else if (f.deleted) qs.set("include_deleted", "true");
   qs.set("limit", limit);
   qs.set("offset", offset);
   return qs;
@@ -778,7 +780,8 @@ function itemCard(it) {
   meta.append(el("span", { className: "item-source", textContent: it.source }));
   const tag = listTag(it);
   if (tag) meta.append(el("span", { className: "badge neutral", textContent: tag }));
-  if (it.created_at) meta.append(el("span", { className: "mono", textContent: fmtStamp(it.created_at).slice(0, 10) }));
+  if (it.deleted && it.deleted_at) meta.append(el("span", { className: "mono", textContent: "gone " + fmtStamp(it.deleted_at).slice(0, 10) }));
+  else if (it.created_at) meta.append(el("span", { className: "mono", textContent: fmtStamp(it.created_at).slice(0, 10) }));
   body.append(meta);
   card.append(body);
   card.addEventListener("click", () => openItemDrawer(it.id));
@@ -926,7 +929,9 @@ function closeDrawer() {
   drawer.setAttribute("aria-hidden", "true");
 }
 
+let drawerOpening = 0; // bumped per open, so a slow load can't paint a newer drawer
 async function openItemDrawer(id) {
+  const opening = ++drawerOpening;
   const drawer = $("#item-drawer");
   const body = $("#item-drawer-body");
   body.innerHTML = "Loading…";
@@ -934,7 +939,8 @@ async function openItemDrawer(id) {
   drawer.setAttribute("aria-hidden", "false");
   let item;
   try { item = await api(`/api/items/${id}`); }
-  catch (e) { body.textContent = e.message; return; }
+  catch (e) { if (opening === drawerOpening) body.textContent = e.message; return; }
+  if (opening !== drawerOpening) return;
   $("#item-drawer-title").textContent = item.title || item.external_id;
   body.innerHTML = "";
 
@@ -980,6 +986,8 @@ async function openItemDrawer(id) {
     });
     body.append(mediaBox);
   }
+  if (item.revision > 1) await renderRevisions(body, id, () => opening === drawerOpening);
+  if (opening !== drawerOpening) return;
   body.append(el("pre", { className: "log tall", textContent: JSON.stringify(item.raw, null, 2) }));
 }
 $("#item-drawer-close").addEventListener("click", closeDrawer);

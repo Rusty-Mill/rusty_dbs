@@ -63,6 +63,8 @@ pub(super) fn build_filter(query: &ExportQuery) -> (String, Vec<SqlValue>) {
         // so a TEXT comparison would misorder them.
         clauses.push("julianday(i.last_changed_at) >= julianday(?)".to_string());
         params.push(SqlValue::Text(iso_z(changed)));
+    } else if query.deleted_only {
+        clauses.push("i.deleted = 1".to_string());
     } else if !query.include_deleted {
         clauses.push("i.deleted = 0".to_string());
     }

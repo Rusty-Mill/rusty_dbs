@@ -1,0 +1,5 @@
+{"line":"event","kind":"Item","external_id":"keep","item_kind":"item","raw":{},"title":"keep","url":null,"body":null,"tags":[],"created_at":null,"updated_at":null,"deleted":false,"media":[],"revision_token":null}
+{"line":"event","kind":"Item","external_id":"drop","item_kind":"item","raw":{},"title":"drop","url":null,"body":null,"tags":[],"created_at":null,"updated_at":null,"deleted":false,"media":[],"revision_token":null}
+{"line":"event","kind":"ReconcileMarker","live_ids":["keep"],"scope":"source"}
+{"line":"done","status":"ok"}
+{"line":"event","kind":"Item","external_id":"item-0","item_kind":"item","raw":{},"title":"item-0","url":null,"body":null,"tags":[],"created_at":null,"updated_at":null,"deleted":false,"media":[],"revision_token":null}
