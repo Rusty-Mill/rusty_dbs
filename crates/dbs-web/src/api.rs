@@ -48,7 +48,16 @@ use crate::AppState;
 /// own doc comment on that flag is the source of truth this list
 /// mirrors — there's no canonical list exported from `dbs-core` today).
 const EXPORT_FORMATS: &[&str] = &[
-    "json", "ndjson", "csv", "markdown", "archive", "obsidian", "wiki",
+    "json",
+    "ndjson",
+    "csv",
+    "markdown",
+    "archive",
+    "obsidian",
+    "wiki",
+    "html",
+    "bookmarks",
+    "opml",
 ];
 
 /// Every `/api` failure becomes one JSON shape: `{"detail": "..."}"`

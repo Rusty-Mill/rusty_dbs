@@ -221,7 +221,7 @@ enum Command {
         /// Output file (or .zip for archive/obsidian).
         #[arg(long = "out", short = 'o')]
         out: PathBuf,
-        /// json|ndjson|csv|markdown|archive|obsidian|wiki.
+        /// json|ndjson|csv|markdown|archive|obsidian|wiki|html|bookmarks|opml.
         #[arg(long = "format", short = 'f', default_value = "ndjson")]
         format: String,
         /// Filter by source name (repeatable).
@@ -244,6 +244,10 @@ enum Command {
         until_updated: Option<String>,
         #[arg(long)]
         include_deleted: bool,
+        /// Only rows changed since the last run to this --out (soft-deleted
+        /// rows included as tombstones); first run is a full export.
+        #[arg(long = "changed-since-last")]
+        changed_since_last: bool,
         /// (archive) full revision history.
         #[arg(long)]
         include_revisions: bool,
@@ -656,6 +660,7 @@ fn run() -> i32 {
             since_updated,
             until_updated,
             include_deleted,
+            changed_since_last,
             include_revisions,
             no_raw,
             wiki_grouping,
@@ -672,6 +677,7 @@ fn run() -> i32 {
             since_updated,
             until_updated,
             include_deleted,
+            changed_since_last,
             include_revisions,
             no_raw,
             wiki_grouping,
