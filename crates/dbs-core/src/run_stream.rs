@@ -149,6 +149,7 @@ pub enum WireOutcome {
 pub enum WireErrorKind {
     Config,
     Auth,
+    NeedsReauth,
     Contract,
     Transient,
     RateLimited,
@@ -160,6 +161,7 @@ impl From<(WireErrorKind, String)> for ConnectorError {
         match kind {
             WireErrorKind::Config => ConnectorError::Config(message),
             WireErrorKind::Auth => ConnectorError::Auth(message),
+            WireErrorKind::NeedsReauth => ConnectorError::NeedsReauth(message),
             WireErrorKind::Contract => ConnectorError::Contract(message),
             WireErrorKind::Transient => ConnectorError::Transient(message),
             WireErrorKind::RateLimited => ConnectorError::RateLimited(message),
@@ -536,7 +538,13 @@ pub fn run_connector_subprocess_with_progress(
             } else {
                 RunStatus::Failed
             };
-            (status, Some(e.to_string()))
+            let text = match &e {
+                ConnectorError::NeedsReauth(m) => {
+                    crate::errors::needs_reauth_message(&source_name, m)
+                }
+                other => other.to_string(),
+            };
+            (status, Some(text))
         }
     };
 

@@ -51,6 +51,9 @@ pub(super) fn cmd_status(config_path: &Path, source: Option<String>, json_out: b
             s.run_count,
             s.last_run_status.as_deref().unwrap_or("-"),
         );
+        if s.needs_reauth {
+            println!("    ! login expired \u{2014} run `dbs capture {}`", s.name);
+        }
         if s.has_interrupted_runs {
             println!("    ! has interrupted runs");
         }

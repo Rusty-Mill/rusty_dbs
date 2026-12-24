@@ -46,12 +46,18 @@ pub(super) fn cmd_sources_list(config_path: &Path, json_out: bool) -> i32 {
             .get("backed_up")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
+        let relogin = r.get("needs_reauth").and_then(|v| v.as_bool()) == Some(true);
         println!(
-            "{:<24} {:<10} {:<9} {}",
+            "{:<24} {:<10} {:<9} {}{}",
             get_str("name"),
             get_str("type"),
             if enabled { "enabled" } else { "disabled" },
             if backed_up { "(backed up)" } else { "" },
+            if relogin {
+                " [re-login: dbs capture]"
+            } else {
+                ""
+            },
         );
     }
     0

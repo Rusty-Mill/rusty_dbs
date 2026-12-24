@@ -200,7 +200,7 @@ pub fn is_fullname(text: &str) -> bool {
 
 fn source_error(e: ConnectorError) -> SourceError {
     match e {
-        ConnectorError::Auth(m) => SourceError::Auth(m),
+        ConnectorError::Auth(m) | ConnectorError::NeedsReauth(m) => SourceError::Auth(m),
         other => SourceError::Http(other.to_string()),
     }
 }
