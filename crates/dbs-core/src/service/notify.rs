@@ -1,4 +1,6 @@
 //! Webhook notification of run results (`BackupService::notify_results`).
+use std::time::Duration;
+
 use super::BackupService;
 use crate::config::NotifyOn;
 use crate::models::{RunResult, RunStatus};
@@ -71,25 +73,81 @@ impl<'a> BackupService<'a> {
             "content": text,
             "results": results,
         });
-        let Ok(body) = serde_json::to_string(&payload) else {
-            return false;
-        };
+        self.deliver(&text, Some(&payload), BACKOFF)
+    }
 
+    /// Alert that a whole run errored (`backup_all` returned `Err`, so no
+    /// per-source results exist). Fires once `streak` consecutive errors
+    /// reach `notify_fail_streak`; honours `notify_url`/`notify_ntfy_url`
+    /// but not `notify_on` (a run error is always a failure).
+    pub fn notify_run_error(&self, error: &str, streak: u32) -> bool {
+        if streak < self.config.notify_tuning.fail_streak {
+            return false;
+        }
+        let text = format!("dbs backup: run failed ({streak} in a row) \u{2014} {error}");
+        let payload = serde_json::json!({"text": text, "content": text, "results": []});
+        self.deliver(&text, Some(&payload), BACKOFF)
+    }
+
+    /// Send to the webhook (JSON) and the optional ntfy topic (plain text),
+    /// each with retries. True when at least one channel accepted it.
+    fn deliver(&self, text: &str, json: Option<&serde_json::Value>, backoff: Duration) -> bool {
         let Ok(client) = reqwest::blocking::Client::builder()
-            .timeout(std::time::Duration::from_secs(10))
+            .timeout(Duration::from_secs(10))
             .build()
         else {
             return false;
         };
-        matches!(
-            client
-                .post(url)
-                .header(reqwest::header::CONTENT_TYPE, "application/json")
-                .body(body)
-                .send(),
-            Ok(resp) if resp.status().is_success()
-        )
+        let t = &self.config.notify_tuning;
+        let hook = match (self.config.notify_url.as_deref(), json) {
+            (Some(url), Some(j)) if !url.is_empty() => post_retry(
+                || {
+                    client
+                        .post(url)
+                        .header(reqwest::header::CONTENT_TYPE, "application/json")
+                        .body(j.to_string())
+                },
+                t.retries,
+                backoff,
+            ),
+            _ => false,
+        };
+        let ntfy = t.ntfy_url.as_deref().is_some_and(|url| {
+            post_retry(
+                || {
+                    client
+                        .post(url)
+                        .header("Title", "dbs backup")
+                        .body(text.to_string())
+                },
+                t.retries,
+                backoff,
+            )
+        });
+        hook || ntfy
     }
+}
+
+const BACKOFF: Duration = Duration::from_millis(500);
+
+/// POST with up to `retries` extra attempts, doubling `backoff` between
+/// them. Retries transport errors, 5xx and 429; other statuses are final.
+fn post_retry(
+    build: impl Fn() -> reqwest::blocking::RequestBuilder,
+    retries: u32,
+    backoff: Duration,
+) -> bool {
+    for attempt in 0..=retries {
+        if attempt > 0 {
+            std::thread::sleep(backoff * 2u32.pow(attempt - 1));
+        }
+        match build().send() {
+            Ok(r) if r.status().is_success() => return true,
+            Ok(r) if !(r.status().is_server_error() || r.status().as_u16() == 429) => return false,
+            _ => {}
+        }
+    }
+    false
 }
 
 #[cfg(test)]
@@ -97,7 +155,7 @@ mod tests {
     use jiff::Timestamp;
     use std::collections::HashMap;
 
-    use crate::config::{Config, NotifyOn};
+    use crate::config::{Config, NotifyOn, NotifyTuning};
 
     use crate::models::{RunResult, RunStatus};
 
@@ -226,6 +284,10 @@ mod tests {
         let config = Config {
             notify_url: Some(format!("{}/hook", server.url())),
             notify_on: NotifyOn::Always,
+            notify_tuning: NotifyTuning {
+                retries: 0,
+                ..Default::default()
+            },
             ..test_config(HashMap::new())
         };
         let mut storage = FakeStorage::default();
@@ -236,5 +298,100 @@ mod tests {
         let results = vec![test_run_result("a", RunStatus::Success)];
         assert!(!service.notify_results(&results));
         mock.assert();
+    }
+
+    fn svc_config(url: String, tuning: NotifyTuning) -> Config {
+        Config {
+            notify_url: Some(url),
+            notify_on: NotifyOn::Always,
+            notify_tuning: tuning,
+            ..test_config(HashMap::new())
+        }
+    }
+
+    #[test]
+    fn webhook_retries_5xx_then_succeeds() {
+        let mut server = mockito::Server::new();
+        let fail = server
+            .mock("POST", "/h")
+            .with_status(503)
+            .expect(1)
+            .create();
+        let ok = server
+            .mock("POST", "/h")
+            .with_status(200)
+            .expect(1)
+            .create();
+        let config = svc_config(format!("{}/h", server.url()), NotifyTuning::default());
+        let mut storage = FakeStorage::default();
+        let registry = ConnectorRegistry::from_resolved([]);
+        let runner = ScriptedRunner::success(BatchResult::default(), 0);
+        let service = BackupService::new(&mut storage, &config, &registry, &runner);
+        assert!(service.notify_results(&[test_run_result("a", RunStatus::Failed)]));
+        fail.assert();
+        ok.assert();
+    }
+
+    #[test]
+    fn webhook_does_not_retry_4xx() {
+        let mut server = mockito::Server::new();
+        let m = server
+            .mock("POST", "/h")
+            .with_status(404)
+            .expect(1)
+            .create();
+        let config = svc_config(format!("{}/h", server.url()), NotifyTuning::default());
+        let mut storage = FakeStorage::default();
+        let registry = ConnectorRegistry::from_resolved([]);
+        let runner = ScriptedRunner::success(BatchResult::default(), 0);
+        let service = BackupService::new(&mut storage, &config, &registry, &runner);
+        assert!(!service.notify_results(&[test_run_result("a", RunStatus::Failed)]));
+        m.assert();
+    }
+
+    #[test]
+    fn ntfy_channel_receives_plain_text_even_if_webhook_is_down() {
+        let mut server = mockito::Server::new();
+        let hook = server.mock("POST", "/h").with_status(400).create();
+        let ntfy = server
+            .mock("POST", "/t")
+            .match_body(mockito::Matcher::Regex("run failed".into()))
+            .with_status(200)
+            .create();
+        let tuning = NotifyTuning {
+            ntfy_url: Some(format!("{}/t", server.url())),
+            ..Default::default()
+        };
+        let config = svc_config(format!("{}/h", server.url()), tuning);
+        let mut storage = FakeStorage::default();
+        let registry = ConnectorRegistry::from_resolved([]);
+        let runner = ScriptedRunner::success(BatchResult::default(), 0);
+        let service = BackupService::new(&mut storage, &config, &registry, &runner);
+        assert!(service.notify_run_error("db locked", 1));
+        hook.assert();
+        ntfy.assert();
+    }
+
+    #[test]
+    fn run_error_alert_waits_for_the_failure_streak() {
+        let mut server = mockito::Server::new();
+        let m = server
+            .mock("POST", "/h")
+            .with_status(200)
+            .expect(1)
+            .create();
+        let tuning = NotifyTuning {
+            fail_streak: 3,
+            ..Default::default()
+        };
+        let config = svc_config(format!("{}/h", server.url()), tuning);
+        let mut storage = FakeStorage::default();
+        let registry = ConnectorRegistry::from_resolved([]);
+        let runner = ScriptedRunner::success(BatchResult::default(), 0);
+        let service = BackupService::new(&mut storage, &config, &registry, &runner);
+        assert!(!service.notify_run_error("x", 1));
+        assert!(!service.notify_run_error("x", 2));
+        assert!(service.notify_run_error("x", 3));
+        m.assert();
     }
 }

@@ -492,6 +492,7 @@ mod tests {
             vpn_guard: VpnGuard::Skip,
             notify_url: None,
             notify_on: NotifyOn::default(),
+            notify_tuning: Default::default(),
             http_timeout: 30.0,
             http_rate_limit_per_min: 0,
             batch_max: 0,
