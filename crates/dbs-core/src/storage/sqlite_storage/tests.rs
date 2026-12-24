@@ -1282,12 +1282,18 @@ fn latest_run_changes_reports_edits_and_soft_deletes_of_the_last_run() {
     a.raw_json = r#"{"body":"new"}"#.to_string();
     let mut c = prepared("c", "h1");
     let keep = std::collections::HashSet::from(["a".to_string(), "c".to_string()]);
-    storage.upsert_items(src.id, r2, &[a, c], false, 0).unwrap();
-    storage
+    let mut stats = storage
+        .upsert_items(src.id, r2, &[a, c.clone()], false, 0)
+        .unwrap();
+    // `c` is created then edited within the same run: retention will drop
+    // its `created` revision, so the run's stored counters must be used.
+    c.content_hash = "h9".to_string();
+    stats.merge(&storage.upsert_items(src.id, r2, &[c], false, 0).unwrap());
+    stats.deleted += storage
         .soft_delete_missing(src.id, &keep, r2, None)
         .unwrap();
     storage
-        .finish_run(r2, "success", &BatchResult::default(), 2, None, None, &[])
+        .finish_run(r2, "success", &stats, 2, None, None, &[])
         .unwrap();
 
     let runs = storage.latest_run_changes(None).unwrap();
