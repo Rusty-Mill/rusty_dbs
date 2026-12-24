@@ -31,6 +31,7 @@ pub(super) fn test_config() -> dbs_core::Config {
         vpn_guard: dbs_core::VpnGuard::default(),
         notify_url: None,
         notify_on: Default::default(),
+        notify_tuning: Default::default(),
         http_timeout: 30.0,
         http_rate_limit_per_min: 0,
         batch_max: 500,

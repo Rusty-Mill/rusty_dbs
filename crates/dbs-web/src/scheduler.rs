@@ -17,6 +17,7 @@
 //! reference's is a float interval in seconds) — [`TICK_INTERVAL`] is
 //! this port's fixed substitute rather than a new CLI knob.
 
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -43,17 +44,18 @@ pub(crate) const TICK_INTERVAL: Duration = Duration::from_secs(60);
 /// tool like this, unlike the reference's ASGI lifespan hook (which
 /// has to explicitly join a non-daemon-adjacent OS thread).
 pub(crate) fn spawn(config: ConfigHandle, job_manager: Arc<JobManager>, interval: Duration) {
+    let streak = Arc::new(AtomicU32::new(0));
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(interval).await;
             // A fresh snapshot each tick, so sources added or changed
             // in the UI are scheduled without a restart.
-            tick(&config.current(), &job_manager).await;
+            tick(&config.current(), &job_manager, &streak).await;
         }
     });
 }
 
-async fn tick(config: &Arc<Config>, job_manager: &Arc<JobManager>) {
+async fn tick(config: &Arc<Config>, job_manager: &Arc<JobManager>, streak: &Arc<AtomicU32>) {
     let due_config = config.clone();
     let due = tokio::task::spawn_blocking(move || -> Result<Vec<String>, DbsError> {
         let mut storage = open_storage(&due_config)?;
@@ -84,6 +86,7 @@ async fn tick(config: &Arc<Config>, job_manager: &Arc<JobManager>) {
     );
 
     let job_config = config.clone();
+    let streak = streak.clone();
     let result = job_manager.start(
         json!({"all": true, "only_due": true, "scheduled": true}),
         move |job| {
@@ -110,6 +113,13 @@ async fn tick(config: &Arc<Config>, job_manager: &Arc<JobManager>) {
                 service.notify_results(&results);
             });
             drop(bridge);
+            match &outcome {
+                Ok(()) => streak.store(0, Ordering::Relaxed),
+                Err(e) => {
+                    let n = streak.fetch_add(1, Ordering::Relaxed) + 1;
+                    service.notify_run_error(&e.to_string(), n);
+                }
+            }
             outcome.map_err(|e| e.to_string())
         },
     );
@@ -139,6 +149,7 @@ mod tests {
             vpn_guard: dbs_core::VpnGuard::default(),
             notify_url: None,
             notify_on: Default::default(),
+            notify_tuning: Default::default(),
             http_timeout: 30.0,
             http_rate_limit_per_min: 0,
             batch_max: 500,
@@ -188,7 +199,7 @@ mod tests {
         let config = Arc::new(test_config(db_path.to_str().unwrap()));
         let job_manager = Arc::new(JobManager::new());
 
-        tick(&config, &job_manager).await;
+        tick(&config, &job_manager, &Arc::default()).await;
 
         assert!(job_manager.current().is_none());
     }
@@ -203,7 +214,7 @@ mod tests {
         let config = Arc::new(config);
         let job_manager = Arc::new(JobManager::new());
 
-        tick(&config, &job_manager).await;
+        tick(&config, &job_manager, &Arc::default()).await;
 
         let job = job_manager.current().expect("a job should have started");
         assert_eq!(job.spec()["only_due"], true);
@@ -232,7 +243,7 @@ mod tests {
             })
             .unwrap();
 
-        tick(&config, &job_manager).await;
+        tick(&config, &job_manager, &Arc::default()).await;
 
         // The manual job is still `current` — the tick didn't replace it.
         let current = job_manager.current().unwrap();

@@ -118,6 +118,27 @@ impl NotifyOn {
     }
 }
 
+/// Delivery tuning for notifications (`[dbs] notify_*` keys).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotifyTuning {
+    /// Extra attempts after the first failed webhook/ntfy POST (backoff doubles).
+    pub retries: u32,
+    /// Optional second channel: an ntfy topic URL, sent plain text.
+    pub ntfy_url: Option<String>,
+    /// Consecutive scheduler run errors before an alert fires (min 1).
+    pub fail_streak: u32,
+}
+
+impl Default for NotifyTuning {
+    fn default() -> Self {
+        Self {
+            retries: 2,
+            ntfy_url: None,
+            fail_streak: 1,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Config {
     pub database: String,
@@ -133,6 +154,7 @@ pub struct Config {
     /// Webhook POSTed on backup completion. May be a `${ENV}` reference.
     pub notify_url: Option<String>,
     pub notify_on: NotifyOn,
+    pub notify_tuning: NotifyTuning,
     pub http_timeout: f64,
     pub http_rate_limit_per_min: u32,
     pub batch_max: u32,
@@ -535,6 +557,14 @@ pub fn load_config(path: &Path) -> Result<Config, DbsError> {
             .and_then(Value::as_str)
             .map(String::from),
         notify_on,
+        notify_tuning: NotifyTuning {
+            retries: as_u32_or(table_get(&dbs_section, "notify_retries"), 2),
+            ntfy_url: table_get(&dbs_section, "notify_ntfy_url")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(String::from),
+            fail_streak: as_u32_or(table_get(&dbs_section, "notify_fail_streak"), 1).max(1),
+        },
         http_timeout: as_f64_or(table_get(&dbs_section, "http_timeout"), 30.0),
         http_rate_limit_per_min: as_u32_or(table_get(&dbs_section, "http_rate_limit_per_min"), 120),
         batch_max: as_u32_or(table_get(&dbs_section, "batch_max"), 500),

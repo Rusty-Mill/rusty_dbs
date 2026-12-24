@@ -50,6 +50,7 @@ pub(super) fn test_config(sources: HashMap<String, SourceConfig>) -> Config {
         vpn_guard: VpnGuard::Skip,
         notify_url: None,
         notify_on: crate::config::NotifyOn::default(),
+        notify_tuning: Default::default(),
         http_timeout: 30.0,
         http_rate_limit_per_min: 0,
         batch_max: 0,

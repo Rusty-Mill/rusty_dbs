@@ -10,6 +10,9 @@ default_overlap_seconds = 300    # re-scan window to avoid boundary gaps
 # keys -- Slack/Discord-compatible as-is). notify_on: failure | warning | always.
 # notify_url = "${DBS_NOTIFY_URL}"   # or the URL directly; ${ENV} refs work
 # notify_on = "failure"
+# notify_retries = 2                 # extra POST attempts (backoff 0.5s, 1s, ...)
+# notify_ntfy_url = "https://ntfy.sh/my-topic"   # optional second channel (plain text)
+# notify_fail_streak = 1             # scheduler: consecutive failed runs before alerting
 # Engine/HTTP tunables (defaults shown; uncomment to change):
 # http_timeout = 30.0            # seconds per HTTP request (managed client)
 # http_rate_limit_per_min = 120  # pre-emptive throttle for rate-limited APIs
