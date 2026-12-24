@@ -49,7 +49,7 @@ fn session_mtime(path: &std::path::Path) -> Option<std::time::SystemTime> {
     newest.or_else(|| meta.modified().ok())
 }
 
-/// Warns when the session at `path` is older than [`SESSION_MAX_AGE_DAYS`];
+/// Warns when the session at `path` was last modified more than [`SESSION_MAX_AGE_DAYS`] ago;
 /// `None` when it is fresh or unreadable (the secrets check owns "missing").
 fn session_age_check(source: &str, key: &str, path: &std::path::Path) -> Option<DoctorCheck> {
     let age = std::time::SystemTime::now()
@@ -59,10 +59,19 @@ fn session_age_check(source: &str, key: &str, path: &std::path::Path) -> Option<
     (days >= SESSION_MAX_AGE_DAYS).then(|| DoctorCheck {
         name: format!("source.{source}.session_age"),
         status: "warn".to_string(),
-        detail: format!(
-            "{key} is {days} days old (>= {SESSION_MAX_AGE_DAYS}) \u{2014} it may have expired; \
-             refresh with `dbs capture {source}`"
-        ),
+        detail: if path.is_dir() {
+            // A profile directory's mtime is browser activity, not login age.
+            format!(
+                "{key}: no profile activity for {days} days (>= {SESSION_MAX_AGE_DAYS}); this is \
+                 approximate activity age, not the login's true age \u{2014} if backups fail, \
+                 refresh with `dbs capture {source}`"
+            )
+        } else {
+            format!(
+                "{key} is {days} days old (>= {SESSION_MAX_AGE_DAYS}) \u{2014} it may have \
+                 expired; refresh with `dbs capture {source}`"
+            )
+        },
     })
 }
 
@@ -595,6 +604,15 @@ mod tests {
             "{}",
             check.detail
         );
+    }
+
+    #[test]
+    fn a_session_dir_warning_says_it_is_approximate_activity_age() {
+        let file = aged_file(45);
+        let dir = file.parent().unwrap();
+        let check = session_age_check("my-reddit", "REDDIT_SESSION_DIR", dir).unwrap();
+        assert!(check.detail.contains("approximate"), "{}", check.detail);
+        assert!(check.detail.contains("not the login"), "{}", check.detail);
     }
 
     #[test]
