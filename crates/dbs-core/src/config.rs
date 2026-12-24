@@ -137,6 +137,8 @@ pub struct Config {
     pub http_rate_limit_per_min: u32,
     pub batch_max: u32,
     pub sweep_safety_fraction: f64,
+    /// Schema-drift canary limits (`canary_threshold`, `canary_min_items`).
+    pub canary: crate::canary::Canary,
     /// Worker pool size for `backup --all` (CLI `--parallel` overrides).
     pub parallel: u32,
     pub sources: HashMap<String, SourceConfig>,
@@ -539,6 +541,10 @@ pub fn load_config(path: &Path) -> Result<Config, DbsError> {
         http_rate_limit_per_min: as_u32_or(table_get(&dbs_section, "http_rate_limit_per_min"), 120),
         batch_max: as_u32_or(table_get(&dbs_section, "batch_max"), 500),
         sweep_safety_fraction: as_f64_or(table_get(&dbs_section, "sweep_safety_fraction"), 0.5),
+        canary: crate::canary::Canary {
+            threshold: as_f64_or(table_get(&dbs_section, "canary_threshold"), 0.2),
+            min_items: u64::from(as_u32_or(table_get(&dbs_section, "canary_min_items"), 20)),
+        },
         parallel: as_u32_or(table_get(&dbs_section, "parallel"), 1),
         sources,
         connectors,

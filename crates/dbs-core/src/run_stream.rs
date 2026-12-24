@@ -77,6 +77,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 
+use crate::canary::{Canary, CanaryTally};
 use crate::cancel::CancelToken;
 use crate::config::{parse_env_file, Config};
 use crate::engine::{prepare, sweep_deletions};
@@ -231,6 +232,36 @@ pub fn run_connector_subprocess_with_progress(
     cancel: Option<&CancelToken>,
     progress: Option<&dyn ProgressSink>,
 ) -> Result<ConnectorRunOutcome, DbsError> {
+    run_connector_subprocess_canary(
+        storage,
+        connector,
+        wire_ctx,
+        sweep_safety_fraction,
+        batch_max,
+        cancel,
+        progress,
+        Canary::default(),
+    )
+}
+
+/// [`run_connector_subprocess_with_progress`] with explicit schema-drift
+/// `canary` limits. A connector that declares `required_fields` has its
+/// cursor held until the run ends: the run's items are committed as they
+/// arrive, but the cursor is saved only if the canary did not trip, so a
+/// suspect run is refetched next time instead of skipped past.
+// See `run_connector_subprocess`'s note on `unused_assignments`.
+#[allow(unused_assignments)]
+#[allow(clippy::too_many_arguments)]
+pub fn run_connector_subprocess_canary(
+    storage: &mut dyn Storage,
+    connector: &RegisteredConnector,
+    wire_ctx: WireRunContext,
+    sweep_safety_fraction: f64,
+    batch_max: usize,
+    cancel: Option<&CancelToken>,
+    progress: Option<&dyn ProgressSink>,
+    canary: Canary,
+) -> Result<ConnectorRunOutcome, DbsError> {
     let source_name = wire_ctx.source_name.clone();
     let source_id = wire_ctx.source_id;
     let run_id = wire_ctx.run_id;
@@ -239,9 +270,13 @@ pub fn run_connector_subprocess_with_progress(
     let capabilities = connector.handshake.capabilities.clone();
     let volatile_fields = connector.handshake.volatile_fields.clone();
     let valid_kinds = connector.handshake.item_kinds.clone();
+    let required_fields = connector.handshake.required_fields.clone();
+    let hold_cursor = !required_fields.is_empty();
+    let mut tally = CanaryTally::default();
     let store_media = wire_ctx.store_media;
     let max_media_bytes = wire_ctx.max_media_bytes;
     let initial_cursor = wire_ctx.cursor.clone();
+    let initial_cursor_held = initial_cursor.clone();
 
     let mut child = match crate::process::no_console_window(&mut Command::new(&connector.command))
         .args(&connector.args)
@@ -350,14 +385,18 @@ pub fn run_connector_subprocess_with_progress(
 
     macro_rules! flush {
         ($cursor:expr) => {{
-            let result = storage.commit_batch(
-                source_id,
-                run_id,
-                &buffer,
-                $cursor,
-                store_media,
-                max_media_bytes,
-            )?;
+            let result = if hold_cursor {
+                storage.upsert_items(source_id, run_id, &buffer, store_media, max_media_bytes)?
+            } else {
+                storage.commit_batch(
+                    source_id,
+                    run_id,
+                    &buffer,
+                    $cursor,
+                    store_media,
+                    max_media_bytes,
+                )?
+            };
             stats.merge(&result);
             committed_any = true;
             buffer.clear();
@@ -391,6 +430,7 @@ pub fn run_connector_subprocess_with_progress(
                         }
                     }
                     items_seen += 1;
+                    tally.observe(&item, &required_fields);
                     match prepare(&item, &capabilities, &volatile_fields, &valid_kinds) {
                         Ok(prepared) => {
                             buffer.push(prepared);
@@ -540,6 +580,29 @@ pub fn run_connector_subprocess_with_progress(
         }
     };
 
+    let mut status = status;
+    let mut cursor_after = last_cursor;
+    if hold_cursor {
+        match tally.verdict(&canary) {
+            Some(reason) => {
+                warnings.push(reason);
+                if status == RunStatus::Success {
+                    status = RunStatus::Suspect;
+                }
+                cursor_after = initial_cursor_held;
+            }
+            None if cursor_after.is_some() => {
+                storage.save_cursor(
+                    source_id,
+                    cursor_after.as_ref(),
+                    stats.max_updated_at.as_deref(),
+                    run_id,
+                )?;
+            }
+            None => {}
+        }
+    }
+
     if items_seen == 0 && !cancelled && error.is_none() {
         warnings.push(
             "run enumerated 0 items — if this source should not be empty, check its \
@@ -552,7 +615,7 @@ pub fn run_connector_subprocess_with_progress(
         status,
         stats,
         items_seen,
-        cursor_after: last_cursor,
+        cursor_after,
         error,
         warnings,
     })
@@ -727,7 +790,7 @@ impl ConnectorRunner for SubprocessRunner<'_> {
             http_rate_limit_per_min: self.config.http_rate_limit_per_min,
         };
 
-        run_connector_subprocess_with_progress(
+        run_connector_subprocess_canary(
             storage,
             connector,
             wire_ctx,
@@ -735,6 +798,7 @@ impl ConnectorRunner for SubprocessRunner<'_> {
             self.config.batch_max as usize,
             cancel,
             progress,
+            self.config.canary,
         )
     }
 }

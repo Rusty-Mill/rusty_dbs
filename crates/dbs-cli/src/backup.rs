@@ -232,6 +232,7 @@ pub(super) fn run_status_str(status: RunStatus) -> &'static str {
         RunStatus::Failed => "failed",
         RunStatus::Skipped => "skipped",
         RunStatus::Interrupted => "interrupted",
+        RunStatus::Suspect => "suspect",
     }
 }
 
@@ -294,7 +295,10 @@ pub(super) fn human_duration(ms: i64) -> String {
 pub(super) fn exit_code(results: &[RunResult]) -> i32 {
     if results.iter().any(|r| r.status == RunStatus::Failed) {
         3
-    } else if results.iter().any(|r| r.status == RunStatus::Partial) {
+    } else if results
+        .iter()
+        .any(|r| matches!(r.status, RunStatus::Partial | RunStatus::Suspect))
+    {
         2
     } else {
         0

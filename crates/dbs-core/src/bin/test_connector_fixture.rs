@@ -37,6 +37,8 @@
 //! - `run malformed` — writes one `Item` then a line that isn't JSON.
 //! - `run no-terminal` — writes one `Item` then exits without ever
 //!   writing a `Done` line.
+//! - `run canary <n> <bad>` — `n` items, the first `bad` without a
+//!   `title`, a `Checkpoint`, then `Done::Ok`.
 //! - `run hang` — writes one `Item`, flushes, then sleeps well past any
 //!   reasonable test timeout — for asserting a cancelled run actually
 //!   kills the child instead of waiting for it.
@@ -137,6 +139,25 @@ fn run_fixture(args: &mut dyn Iterator<Item = String>) {
         }
         "no-terminal" => {
             write_line(&item("item-0", serde_json::json!({})));
+        }
+        "canary" => {
+            let n: u32 = args.next().and_then(|s| s.parse().ok()).unwrap_or(10);
+            let bad: u32 = args.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+            for i in 0..n {
+                let id = format!("item-{i}");
+                let mut it = BackupItem::new(&id, "item", serde_json::json!({})).unwrap();
+                it.title = (i >= bad).then_some(id);
+                write_line(&WireLine::Event(Box::new(FetchEvent::Item(it))));
+            }
+            write_line(&WireLine::Event(Box::new(FetchEvent::Checkpoint(
+                Checkpoint {
+                    cursor: Cursor {
+                        value: serde_json::json!({"page": 2}),
+                    },
+                    note: String::new(),
+                },
+            ))));
+            write_line(&WireLine::Done(WireOutcome::Ok));
         }
         "hang" => {
             write_line(&item("item-0", serde_json::json!({})));

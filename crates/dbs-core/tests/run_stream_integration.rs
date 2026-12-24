@@ -38,6 +38,7 @@ fn connector(args: &[&str], capabilities: Capabilities) -> RegisteredConnector {
             export_profile: None,
             auth_capture: None,
             volatile_fields: Vec::new(),
+            required_fields: Vec::new(),
             pip_requirements: Vec::new(),
             needs_playwright_browser: false,
             config_schema: serde_json::Value::Null,
@@ -71,6 +72,7 @@ fn connector_requiring_secrets(args: &[&str], secret_keys: &[&str]) -> Registere
             export_profile: None,
             auth_capture: None,
             volatile_fields: Vec::new(),
+            required_fields: Vec::new(),
             pip_requirements: Vec::new(),
             needs_playwright_browser: false,
             config_schema: serde_json::Value::Null,
@@ -739,4 +741,82 @@ fn without_a_sink_the_plain_runner_entry_point_behaves_as_before() {
     .unwrap();
     assert_eq!(outcome.items_seen, 3);
     assert_eq!(outcome.stats.created, 3);
+}
+
+// -- schema-drift canary --------------------------------------------------
+
+fn canary_run(bad: u32) -> (SqliteStorage, i64, dbs_core::ConnectorRunOutcome) {
+    let (mut storage, source_id) = open_storage_with_source();
+    let run_id = storage
+        .begin_run(source_id, "rusty_dbs:fixture", "incremental", None)
+        .unwrap();
+    let mut rc = connector(
+        &["run", "canary", "10", &bad.to_string()],
+        Capabilities::default(),
+    );
+    rc.handshake.required_fields = vec!["title".to_string()];
+    let canary = dbs_core::canary::Canary {
+        threshold: 0.2,
+        min_items: 10,
+    };
+    let outcome = dbs_core::run_connector_subprocess_canary(
+        &mut storage,
+        &rc,
+        wire_ctx(source_id, run_id, "incremental"),
+        0.5,
+        500,
+        None,
+        None,
+        canary,
+    )
+    .unwrap();
+    (storage, source_id, outcome)
+}
+
+#[test]
+fn excess_missing_fields_mark_the_run_suspect_and_hold_the_cursor() {
+    let (mut storage, source_id, outcome) = canary_run(3); // 30% > 20%
+    assert_eq!(outcome.status, dbs_core::models::RunStatus::Suspect);
+    assert!(outcome
+        .warnings
+        .iter()
+        .any(|w| w.contains("suspect run: 3/10")));
+    assert_eq!(outcome.stats.created, 10, "items are still stored");
+    assert_eq!(
+        storage.load_cursor(source_id).unwrap().0,
+        None,
+        "cursor held"
+    );
+
+    // Idempotent re-run: same items are unchanged, cursor still held.
+    let run_id = storage
+        .begin_run(source_id, "rusty_dbs:fixture", "incremental", None)
+        .unwrap();
+    let mut rc = connector(&["run", "canary", "10", "3"], Capabilities::default());
+    rc.handshake.required_fields = vec!["title".to_string()];
+    let again = dbs_core::run_connector_subprocess_canary(
+        &mut storage,
+        &rc,
+        wire_ctx(source_id, run_id, "incremental"),
+        0.5,
+        500,
+        None,
+        None,
+        dbs_core::canary::Canary {
+            threshold: 0.2,
+            min_items: 10,
+        },
+    )
+    .unwrap();
+    assert_eq!(again.status, dbs_core::models::RunStatus::Suspect);
+    assert_eq!(again.stats.created, 0);
+    assert_eq!(again.stats.unchanged, 10);
+}
+
+#[test]
+fn at_the_threshold_the_run_succeeds_and_the_cursor_advances() {
+    let (storage, source_id, outcome) = canary_run(2); // exactly 20%
+    assert_eq!(outcome.status, dbs_core::models::RunStatus::Success);
+    let cursor = storage.load_cursor(source_id).unwrap().0.unwrap();
+    assert_eq!(cursor.value, serde_json::json!({"page": 2}));
 }

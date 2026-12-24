@@ -496,6 +496,7 @@ mod tests {
             http_rate_limit_per_min: 0,
             batch_max: 0,
             sweep_safety_fraction: 0.5,
+            canary: Default::default(),
             parallel: 1,
             sources: HashMap::new(),
             connectors: HashMap::new(),

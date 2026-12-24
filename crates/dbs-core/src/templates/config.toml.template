@@ -15,6 +15,8 @@ default_overlap_seconds = 300    # re-scan window to avoid boundary gaps
 # http_rate_limit_per_min = 120  # pre-emptive throttle for rate-limited APIs
 # batch_max = 500                # engine buffer size between commits
 # sweep_safety_fraction = 0.5    # refuse reconcile sweeps deleting more than this
+# canary_threshold = 0.2         # suspect run when more than this share of items miss a required field
+# canary_min_items = 20          # ...judged only past this many items
 # parallel = 1                   # back up N sources at once with --all (CLI
 #                                # --parallel overrides; browser-heavy
 #                                # connectors never overlap each other)
