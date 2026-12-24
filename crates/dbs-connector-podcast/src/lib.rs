@@ -64,11 +64,13 @@ pub struct PodcastConfig {
     pub download_audio: bool,
     /// Per-feed cap on episodes handled per run (0 = no cap).
     pub max_episodes_per_feed: u32,
-    /// Name of a secret holding extra, private feed URLs (whitespace
-    /// or comma separated) — for token-bearing URLs that must not sit
-    /// in the config file.
-    pub private_feeds_env: Option<String>,
 }
+
+/// Secret holding extra private feed URLs (whitespace or comma
+/// separated) — for token-bearing URLs that must not sit in the config
+/// file. A fixed name because the host filters secrets by the
+/// handshake's `secret_keys`, which is written before `configure` runs.
+pub const PRIVATE_FEEDS_KEY: &str = "PODCAST_PRIVATE_FEEDS";
 
 /// A feed to read; `private` URLs are redacted wherever they'd be shown.
 #[derive(Debug, Clone, PartialEq)]
@@ -86,6 +88,17 @@ impl FeedRef {
         match reqwest::Url::parse(&self.url) {
             Ok(u) => format!("{}://{}/…", u.scheme(), u.host_str().unwrap_or("?")),
             Err(_) => "private feed".to_string(),
+        }
+    }
+
+    /// What the cursor stores for an entry id: opaque for private feeds
+    /// (ids and enclosure URLs there may carry tokens), equal iff the
+    /// ids are.
+    fn fingerprint(&self, guid: &str) -> String {
+        if self.private {
+            feed_ns(guid)
+        } else {
+            guid.to_string()
         }
     }
 }
@@ -151,13 +164,12 @@ fn states_json(states: &FeedStates) -> serde_json::Value {
 /// A feed is a rolling window: when the new window shares no guid
 /// with the last one, entries published in between may be gone.
 /// Returns `(previous depth, current depth)` in that case.
-fn possible_gap(prior: &[String], current: &[Episode]) -> Option<(usize, usize)> {
+fn possible_gap(prior: &[String], current: &[String]) -> Option<(usize, usize)> {
     if prior.is_empty() || current.is_empty() {
         return None;
     }
     let seen: HashSet<&str> = prior.iter().map(String::as_str).collect();
-    (!current.iter().any(|e| seen.contains(e.guid.as_str())))
-        .then_some((prior.len(), current.len()))
+    (!current.iter().any(|g| seen.contains(g.as_str()))).then_some((prior.len(), current.len()))
 }
 
 /// Outcome of one conditional GET.
@@ -180,7 +192,7 @@ pub struct PodcastConnector {
 impl PodcastConnector {
     pub fn new(config: PodcastConfig) -> Self {
         Self {
-            secret_keys: config.private_feeds_env.iter().cloned().collect(),
+            secret_keys: vec![PRIVATE_FEEDS_KEY.to_string()],
             config,
             item_kinds: vec![ItemKind {
                 name: "episode".to_string(),
@@ -208,8 +220,7 @@ impl PodcastConnector {
                 private: false,
             }));
         }
-        if let Some(env) = &self.config.private_feeds_env {
-            let raw = secrets.get(env)?;
+        if let Some(raw) = secrets.get_optional(PRIVATE_FEEDS_KEY, None)? {
             urls.extend(
                 raw.split(|c: char| c.is_whitespace() || c == ',')
                     .filter(|u| !u.is_empty())
@@ -225,11 +236,10 @@ impl PodcastConnector {
             .filter(|f| !f.url.is_empty() && seen.insert(f.url.clone()))
             .collect();
         if out.is_empty() {
-            return Err(ConnectorError::Config(
+            return Err(ConnectorError::Config(format!(
                 "the feed connector needs at least one feed: set `feeds`, `opml_path` and/or \
-                 `private_feeds_env`"
-                    .to_string(),
-            ));
+                 the {PRIVATE_FEEDS_KEY} secret"
+            )));
         }
         Ok(out)
     }
@@ -675,25 +685,23 @@ fn audio_filename(ep: &Episode, url: &str) -> String {
 /// problem, not a fatal auth error — feeds are public and this
 /// connector has no token to reject.
 ///
-/// Errors may embed the request URL, so a private feed's is replaced
-/// by its redacted label.
+/// Errors may embed the request URL — original, normalized or
+/// redirected — so a private feed's diagnostics carry no URL at all.
 fn classify_feed_error(e: dbs_core::HttpError, feed: &FeedRef) -> ConnectorError {
-    let redact = |msg: String| {
-        if feed.private {
-            msg.replace(&feed.url, &feed.label())
-        } else {
-            msg
-        }
-    };
     match e {
-        dbs_core::HttpError::Exhausted(inner) => match inner {
-            ConnectorError::Transient(m) => ConnectorError::Transient(redact(m)),
-            ConnectorError::RateLimited(m) => ConnectorError::RateLimited(redact(m)),
-            other => other,
+        dbs_core::HttpError::Exhausted(inner) if feed.private => match inner {
+            ConnectorError::RateLimited(_) => {
+                ConnectorError::RateLimited("private feed rate limited".to_string())
+            }
+            _ => ConnectorError::Transient("private feed request failed".to_string()),
         },
+        dbs_core::HttpError::Exhausted(inner) => inner,
         dbs_core::HttpError::Status { error, .. } => match error.status().map(|s| s.as_u16()) {
             Some(status) => ConnectorError::Transient(format!("feed error {status}")),
-            None => ConnectorError::Transient(redact(error.to_string())),
+            None if feed.private => {
+                ConnectorError::Transient("private feed request failed".to_string())
+            }
+            None => ConnectorError::Transient(error.to_string()),
         },
         too_large @ dbs_core::HttpError::TooLarge { .. } => {
             ConnectorError::Transient(too_large.to_string())
@@ -740,7 +748,7 @@ impl Connector for PodcastConnector {
 
     fn setup_hint(&self) -> &str {
         "List feed URLs under `feeds`, or point `opml_path` at a subscription export. Feeds whose \
-         URL contains a token go in a secret named by `private_feeds_env`."
+         URL contains a token go in the PODCAST_PRIVATE_FEEDS secret (API keys page / .env)."
     }
 
     fn secret_keys(&self) -> &[String] {
@@ -794,10 +802,6 @@ impl Connector for PodcastConnector {
                     "type": "string",
                     "description": "OPML subscription export; its feeds are merged with `feeds`."
                 },
-                "private_feeds_env": {
-                    "type": "string",
-                    "description": "Secret holding extra token-bearing feed URLs (whitespace or comma separated)."
-                },
                 "download_audio": {
                     "type": "boolean",
                     "default": false,
@@ -825,11 +829,6 @@ impl Connector for PodcastConnector {
         }
         if let Some(v) = options.get("opml_path") {
             self.config.opml_path = Some(opt_str(v, "opml_path")?);
-        }
-        if let Some(v) = options.get("private_feeds_env") {
-            let env = opt_str(v, "private_feeds_env")?;
-            self.secret_keys = vec![env.clone()];
-            self.config.private_feeds_env = Some(env);
         }
         if let Some(v) = options.get("download_audio") {
             self.config.download_audio = v.as_bool().ok_or_else(|| {
@@ -876,12 +875,12 @@ impl Connector for PodcastConnector {
         let mut done = 0usize;
         let mut stage = Stage::NextFeed;
         let this = &*self;
-        // Conditional GETs and gap checks are meaningless on a forced re-read.
-        let mut states = if ctx.full_refresh {
-            FeedStates::new()
-        } else {
-            load_states(ctx.cursor.as_ref())
-        };
+        // History is kept even on a forced re-read (a feed that fails keeps its
+        // window); validators and gap checks are what a force ignores.
+        let forced = ctx.full_refresh;
+        // A conditional skip would also skip retrying failed enclosure downloads.
+        let conditional = !forced && !this.config.download_audio;
+        let mut states = load_states(ctx.cursor.as_ref());
 
         // One step = one feed request, or one episode (which may download
         // its audio). Each episode reaches the host before the next one's
@@ -902,7 +901,8 @@ impl Connector for PodcastConnector {
                     };
                     let ns = feed_ns(&feed.url);
                     let prior = states.get(&ns).cloned();
-                    match this.fetch_feed(http, &feed, prior.as_ref()) {
+                    let request_prior = prior.as_ref().filter(|_| conditional);
+                    match this.fetch_feed(http, &feed, request_prior) {
                         Ok(Fetched::NotModified) => {
                             stage = Stage::Episodes(FeedWalk {
                                 ns,
@@ -923,13 +923,14 @@ impl Connector for PodcastConnector {
                             let state = FeedState {
                                 etag,
                                 last_modified,
-                                guids: episodes.iter().map(|e| e.guid.clone()).collect(),
+                                guids: episodes.iter().map(|e| feed.fingerprint(&e.guid)).collect(),
                             };
                             let mut note = format!("after {}", show.as_deref().unwrap_or(&label));
-                            if let Some((was, now)) = prior
+                            let gap = prior
                                 .as_ref()
-                                .and_then(|p| possible_gap(&p.guids, &episodes))
-                            {
+                                .filter(|_| !forced)
+                                .and_then(|p| possible_gap(&p.guids, &state.guids));
+                            if let Some((was, now)) = gap {
                                 let warn = format!(
                                     "WARNING possible gap: none of the {was} entries seen last run are in the \
                                      current {now}-entry window; entries may have been missed"
@@ -1031,7 +1032,7 @@ mod tests {
             source_name: "podcast".to_string(),
             cursor: None,
             since: None,
-            secrets: Secrets::new(HashMap::new(), vec![]),
+            secrets: Secrets::new(HashMap::new(), vec![PRIVATE_FEEDS_KEY.to_string()]),
             run_id: 1,
             mode: "incremental".to_string(),
             full_refresh: false,
@@ -1140,7 +1141,7 @@ mod tests {
             source_name: "podcast".to_string(),
             cursor: None,
             since: None,
-            secrets: Secrets::new(HashMap::new(), vec![]),
+            secrets: Secrets::new(HashMap::new(), vec![PRIVATE_FEEDS_KEY.to_string()]),
             run_id: 1,
             mode: "incremental".to_string(),
             full_refresh: false,
@@ -1515,7 +1516,7 @@ mod tests {
     fn connector_metadata_matches_the_reference() {
         let connector = PodcastConnector::new(PodcastConfig::default());
         assert_eq!(connector.type_name(), "podcast");
-        assert!(connector.secret_keys().is_empty());
+        assert_eq!(connector.secret_keys(), &[PRIVATE_FEEDS_KEY.to_string()]);
         assert!(connector.wants_managed_http());
         assert_eq!(connector.item_kinds().len(), 1);
         assert!(!connector.capabilities().requires_auth);
@@ -1580,7 +1581,7 @@ mod tests {
     fn configure_reads_opml_private_env_and_download_options() {
         let mut c = PodcastConnector::new(PodcastConfig::default());
         let opts: HashMap<String, serde_json::Value> = serde_json::from_value(serde_json::json!({
-            "opml_path": "/x.opml", "private_feeds_env": "MY_FEEDS",
+            "opml_path": "/x.opml",
             "download_audio": true, "max_episodes_per_feed": 5
         }))
         .unwrap();
@@ -1588,7 +1589,7 @@ mod tests {
         assert_eq!(c.config.opml_path.as_deref(), Some("/x.opml"));
         assert!(c.config.download_audio);
         assert_eq!(c.config.max_episodes_per_feed, 5);
-        assert_eq!(c.secret_keys(), &["MY_FEEDS".to_string()]);
+        assert_eq!(c.secret_keys(), &[PRIVATE_FEEDS_KEY.to_string()]);
         let bad: HashMap<String, serde_json::Value> =
             serde_json::from_value(serde_json::json!({"max_episodes_per_feed": -1})).unwrap();
         assert!(c.configure(&bad).is_err());
@@ -1708,17 +1709,11 @@ mod tests {
 
     #[test]
     fn possible_gap_needs_history_and_a_non_empty_window() {
-        let ep = |g: &str| Episode {
-            guid: g.into(),
-            ..Default::default()
-        };
-        assert_eq!(possible_gap(&[], &[ep("a")]), None);
-        assert_eq!(possible_gap(&["a".into()], &[]), None);
-        assert_eq!(possible_gap(&["a".into()], &[ep("a"), ep("b")]), None);
-        assert_eq!(
-            possible_gap(&["a".into(), "z".into()], &[ep("b")]),
-            Some((2, 1))
-        );
+        let g = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(possible_gap(&[], &g(&["a"])), None);
+        assert_eq!(possible_gap(&g(&["a"]), &[]), None);
+        assert_eq!(possible_gap(&g(&["a"]), &g(&["a", "b"])), None);
+        assert_eq!(possible_gap(&g(&["a", "z"]), &g(&["b"])), Some((2, 1)));
     }
 
     #[test]
@@ -1730,14 +1725,11 @@ mod tests {
             .with_body(RSS_FEED)
             .create();
         let url = format!("{}/p/s3cret-token.xml", server.url());
-        let mut connector = PodcastConnector::new(PodcastConfig {
-            private_feeds_env: Some("PRIV".into()),
-            ..Default::default()
-        });
+        let mut connector = PodcastConnector::new(PodcastConfig::default());
         let mut ctx = ctx_with(no_sleep_client(), None);
         ctx.secrets = Secrets::new(
-            HashMap::from([("PRIV".to_string(), format!("{url}\n"))]),
-            vec!["PRIV".into()],
+            HashMap::from([(PRIVATE_FEEDS_KEY.to_string(), format!("{url}\n"))]),
+            vec![PRIVATE_FEEDS_KEY.into()],
         );
         let evs = run(&mut connector, &ctx);
         let item = evs
@@ -1750,10 +1742,21 @@ mod tests {
         let shown = format!("{:?}{:?}", item, last_checkpoint(&evs));
         assert!(!shown.contains("s3cret-token"), "{shown}");
 
-        // A missing secret is an auth error, not a silent empty run.
-        ctx.secrets = Secrets::new(HashMap::new(), vec!["PRIV".into()]);
+        // Entry ids (here the enclosure URL, which may carry a token) are
+        // stored as opaque fingerprints, not verbatim.
+        let cursor = last_checkpoint(&evs).cursor.value.to_string();
+        assert!(
+            !cursor.contains("ep-1") && !cursor.contains("s3cret"),
+            "{cursor}"
+        );
+
+        // No secret and no other feed is a config error, not a silent empty run.
+        ctx.secrets = Secrets::new(HashMap::new(), vec![PRIVATE_FEEDS_KEY.into()]);
         let errs = events(connector.fetch(&ctx));
-        assert!(matches!(errs[0], Err(ConnectorError::Auth(_))), "{errs:?}");
+        assert!(
+            matches!(errs[0], Err(ConnectorError::Config(_))),
+            "{errs:?}"
+        );
     }
 
     #[test]
@@ -1764,10 +1767,78 @@ mod tests {
         };
         let e = classify_feed_error(
             dbs_core::HttpError::Exhausted(ConnectorError::Transient(
-                "GET https://h.example/t0ken failed".into(),
+                "GET https://H.example/t0ken/ failed: redirected to https://h.example/t0ken2"
+                    .into(),
             )),
             &feed,
         );
         assert!(!e.to_string().contains("t0ken"), "{e}");
+    }
+
+    #[test]
+    fn forced_refresh_keeps_a_failed_feeds_history() {
+        let mut server = mockito::Server::new();
+        let _ok = server
+            .mock("GET", "/ok.xml")
+            .with_status(200)
+            .with_body(RSS_FEED)
+            .create();
+        let _bad = server.mock("GET", "/bad.xml").with_status(404).create();
+        let (ok, bad) = (
+            format!("{}/ok.xml", server.url()),
+            format!("{}/bad.xml", server.url()),
+        );
+        let mut connector = PodcastConnector::new(PodcastConfig {
+            feeds: vec![ok, bad.clone()],
+            ..Default::default()
+        });
+        let mut states = FeedStates::new();
+        states.insert(
+            feed_ns(&bad),
+            FeedState {
+                guids: vec!["old".into()],
+                ..Default::default()
+            },
+        );
+        let mut ctx = ctx_with(no_sleep_client(), None);
+        ctx.cursor = Some(Cursor {
+            value: serde_json::json!({"feeds": states_json(&states)}),
+        });
+        ctx.full_refresh = true;
+        let kept = last_checkpoint(&run(&mut connector, &ctx)).cursor.value["feeds"][feed_ns(&bad)]
+            ["guids"]
+            .clone();
+        assert_eq!(kept, serde_json::json!(["old"]));
+    }
+
+    #[test]
+    fn download_audio_disables_conditional_requests_so_failed_downloads_retry() {
+        let mut server = mockito::Server::new();
+        let m = server
+            .mock("GET", "/feed.xml")
+            .match_header("if-none-match", mockito::Matcher::Missing)
+            .with_status(200)
+            .with_body(RSS_FEED)
+            .create();
+        let url = format!("{}/feed.xml", server.url());
+        let mut connector = PodcastConnector::new(PodcastConfig {
+            feeds: vec![url.clone()],
+            download_audio: true,
+            ..Default::default()
+        });
+        let mut states = FeedStates::new();
+        states.insert(
+            feed_ns(&url),
+            FeedState {
+                etag: Some("\"v1\"".into()),
+                ..Default::default()
+            },
+        );
+        let mut ctx = ctx_with(no_sleep_client(), Some(temp_dir("noncond")));
+        ctx.cursor = Some(Cursor {
+            value: serde_json::json!({"feeds": states_json(&states)}),
+        });
+        run(&mut connector, &ctx);
+        m.assert();
     }
 }
