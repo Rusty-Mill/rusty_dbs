@@ -1,5 +1,5 @@
 #!/usr/bin/env sh
-# Install dbs and its connectors from a GitHub release (Linux/macOS).
+# Install dbs and its connectors from a GitHub release (Linux).
 # Usage: install.sh [version]   (default: latest)   DBS_BIN_DIR overrides ~/.local/bin
 set -eu
 
@@ -9,7 +9,6 @@ bin_dir="${DBS_BIN_DIR:-$HOME/.local/bin}"
 case "$(uname -s)-$(uname -m)" in
   Linux-x86_64)                target=x86_64-unknown-linux-gnu ;;
   Linux-aarch64|Linux-arm64)   target=aarch64-unknown-linux-gnu ;;
-  Darwin-arm64)                target=aarch64-apple-darwin ;;
   *) echo "unsupported platform: $(uname -s)-$(uname -m)" >&2; exit 1 ;;
 esac
 

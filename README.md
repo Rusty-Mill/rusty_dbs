@@ -22,9 +22,9 @@ Recent changes: [`RELEASE_NOTES.md`](./RELEASE_NOTES.md); older history is in
 
 ## Install the `dbs` CLI
 
-Tagged releases publish archives for Linux (x86_64, arm64), macOS (arm64) and
-Windows (x86_64), each holding `dbs` and the raindrop, reddit and youtube connectors
-side by side, plus `SHA256SUMS`. On Linux/macOS:
+Tagged releases publish archives for Linux (x86_64, arm64) and
+Windows (x86_64); macOS builds are not published yet (use `cargo install`), each holding `dbs` and the raindrop, reddit and youtube connectors
+side by side, plus `SHA256SUMS`. On Linux:
 
 ```bash
 curl -fsSL https://github.com/baileyrd/rusty_dbs/releases/latest/download/install.sh | sh
@@ -38,7 +38,7 @@ On Windows, unzip the release archive and put the folder on `PATH`. Docker
 ```bash
 docker build -t dbs .
 docker run --rm -v dbs-data:/data -e RAINDROP_TOKEN=... dbs        # runs `dbs doctor`
-docker run --rm -v dbs-data:/data dbs dbs capture <source-name>
+# Reddit/YouTube login needs a browser: run `dbs capture` on a desktop, then Import the file in the web UI.
 ```
 
 Or build from source (needs a Rust toolchain):
