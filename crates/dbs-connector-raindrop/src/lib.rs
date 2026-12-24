@@ -54,6 +54,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashSet;
+use std::io::Read;
 use std::path::PathBuf;
 
 use dbs_connector_support::{step_fetch, EventQueue, Step};
@@ -769,7 +770,9 @@ impl MediaDownload {
             return;
         }
         let target = self.dir.join(format!("{id}.{}", cover_ext(&media.url)));
-        if !target.metadata().is_ok_and(|m| m.len() > 0) && !self.fetch(http, &media.url, &target) {
+        let reusable = dbs_connector_support::plain_file_len(&target)
+            .is_some_and(|n| self.max_bytes == 0 || n <= self.max_bytes);
+        if !reusable && !self.fetch(http, &media.url, &target) {
             return;
         }
         media.filename = target.file_name().map(|n| n.to_string_lossy().into_owned());
@@ -797,20 +800,22 @@ impl MediaDownload {
             eprintln!("raindrop: cover {url} exceeds max_media_mb; skipped");
             return false;
         }
-        let bytes = match response.bytes() {
-            Ok(b) => b,
-            Err(e) => {
-                eprintln!("raindrop: cover download failed for {url}: {e}");
-                return false;
-            }
+        // Read at most cap+1 bytes so a chunked body can't exhaust memory.
+        let mut bytes = Vec::new();
+        let limit = if self.max_bytes > 0 {
+            self.max_bytes + 1
+        } else {
+            u64::MAX
         };
+        if let Err(e) = response.take(limit).read_to_end(&mut bytes) {
+            eprintln!("raindrop: cover download failed for {url}: {e}");
+            return false;
+        }
         if bytes.is_empty() || (self.max_bytes > 0 && bytes.len() as u64 > self.max_bytes) {
             eprintln!("raindrop: cover {url} is empty or exceeds max_media_mb; skipped");
             return false;
         }
-        let written =
-            std::fs::create_dir_all(&self.dir).and_then(|()| std::fs::write(target, &bytes));
-        if let Err(e) = written {
+        if let Err(e) = dbs_connector_support::write_new(target, &bytes) {
             eprintln!("raindrop: cover write failed for {}: {e}", target.display());
             return false;
         }
@@ -1496,6 +1501,53 @@ mod tests {
         let m = cover_media(events(c.fetch(&ctx)));
         assert!(m.url.starts_with("http"));
         assert!(!dir.join("7.jpg").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_cover_path_is_replaced_not_followed() {
+        let mut server = mockito::Server::new();
+        let _pages = cover_server(&mut server, "/c.png");
+        let _cover = server.mock("GET", "/c.png").with_body("png-bytes").create();
+        let dir = cover_dir("link");
+        std::fs::create_dir_all(&dir).unwrap();
+        let outside = dir.join("outside");
+        std::fs::write(&outside, b"secret").unwrap();
+        std::os::unix::fs::symlink(&outside, dir.join("7.png")).unwrap();
+        let mut ctx = ctx_with("full", None, no_sleep_client(&server.url()), Some("t"));
+        ctx.store_media = true;
+        ctx.max_media_bytes = 1024;
+        ctx.download_dir = Some(dir.clone());
+        let mut c = RaindropConnector::new(RaindropConfig::default()).with_base_url(server.url());
+        let _ = events(c.fetch(&ctx));
+        assert_eq!(std::fs::read(&outside).unwrap(), b"secret");
+        assert_eq!(std::fs::read(dir.join("7.png")).unwrap(), b"png-bytes");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_cached_cover_over_a_lowered_cap_is_not_reused() {
+        let mut server = mockito::Server::new();
+        let _pages = cover_server(&mut server, "/c.png");
+        let _cover = server
+            .mock("GET", "/c.png")
+            .with_body(vec![0u8; 4096])
+            .create();
+        let dir = cover_dir("lowered");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("7.png"), vec![0u8; 4096]).unwrap();
+        let mut ctx = ctx_with("full", None, no_sleep_client(&server.url()), Some("t"));
+        ctx.store_media = true;
+        ctx.max_media_bytes = 1024;
+        ctx.download_dir = Some(dir.clone());
+        let mut c = RaindropConnector::new(RaindropConfig::default()).with_base_url(server.url());
+        let m = cover_media(events(c.fetch(&ctx)));
+        assert!(
+            m.url.starts_with("http"),
+            "kept the remote URL, got {}",
+            m.url
+        );
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

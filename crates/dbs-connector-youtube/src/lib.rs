@@ -326,6 +326,10 @@ impl YouTubeConnector {
 
     /// Downloads `url` to `<dl.dir>/<vid>.<ext>` within `dl.max_bytes`,
     /// reusing a complete earlier download. `None` on any failure.
+    ///
+    /// yt-dlp works in a private scratch folder (so partial and
+    /// per-format files can never be mistaken for, or outlive, a
+    /// finished download); only the final file is moved into place.
     fn download_video(
         &self,
         dl: &MediaDownload,
@@ -336,10 +340,25 @@ impl YouTubeConnector {
         if let Some(existing) = dl.existing(vid) {
             return Some(existing);
         }
-        if let Err(e) = std::fs::create_dir_all(&dl.dir) {
+        let scratch = dl.dir.join(format!(".part-{vid}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&scratch);
+        if let Err(e) = std::fs::create_dir_all(&scratch) {
             eprintln!("youtube: download of {vid} failed: {e}");
             return None;
         }
+        let result = self.download_into(dl, vid, url, cookiefile, &scratch);
+        let _ = std::fs::remove_dir_all(&scratch);
+        result
+    }
+
+    fn download_into(
+        &self,
+        dl: &MediaDownload,
+        vid: &str,
+        url: &str,
+        cookiefile: Option<&str>,
+        scratch: &Path,
+    ) -> Option<PathBuf> {
         let mut cmd = Command::new(&self.yt_dlp_bin);
         cmd.arg("--quiet")
             .arg("--no-warnings")
@@ -354,7 +373,7 @@ impl YouTubeConnector {
             .arg("--merge-output-format")
             .arg("mp4")
             .arg("-o")
-            .arg(dl.dir.join(format!("{vid}.%(ext)s")));
+            .arg(scratch.join(format!("{vid}.%(ext)s")));
         if dl.max_bytes > 0 {
             cmd.arg("--max-filesize").arg(dl.max_bytes.to_string());
         }
@@ -368,42 +387,39 @@ impl YouTubeConnector {
         cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        let child = match dbs_connector_support::spawn_retrying_busy(&mut cmd) {
+        let mut child = match dbs_connector_support::spawn_retrying_busy(&mut cmd) {
             Ok(c) => c,
             Err(e) => {
                 eprintln!("youtube: download of {vid} failed to launch: {e}");
                 return None;
             }
         };
-        let timeout = Duration::from_secs(self.config.download_timeout);
-        let output = match run_with_watchdog(
-            move || child.wait_with_output(),
-            timeout,
-            &format!("youtube download {vid}"),
-            None,
-        ) {
-            Ok(o) if o.status.success() => o,
-            Ok(o) => {
-                eprintln!(
-                    "youtube: download of {vid} failed: yt-dlp exited with {}",
-                    o.status
-                );
-                return None;
-            }
-            Err(e) => {
-                eprintln!("youtube: download of {vid} failed: {e:?}");
+        let stdout = match wait_or_kill(&mut child, self.config.download_timeout) {
+            Ok(s) => s,
+            Err(why) => {
+                eprintln!("youtube: download of {vid} failed: {why}");
                 return None;
             }
         };
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let path = PathBuf::from(stdout.lines().last()?.trim());
-        // `--max-filesize` only bites when the size is known up front.
-        if !dl.within_cap(&path) {
-            eprintln!("youtube: {vid} exceeds max_media_mb; discarded");
-            let _ = std::fs::remove_file(&path);
+        // The reported path must be a plain file inside our scratch dir
+        // and within the cap (`--max-filesize` only bites when the size
+        // is known up front).
+        let printed = PathBuf::from(stdout.lines().last()?.trim());
+        let src = printed.canonicalize().ok()?;
+        let plain_in_scratch = src.starts_with(scratch.canonicalize().ok()?)
+            && dbs_connector_support::plain_file_len(&src).is_some();
+        if !plain_in_scratch || !dl.within_cap(&src) {
+            eprintln!("youtube: {vid} download missing or over max_media_mb; discarded");
             return None;
         }
-        Some(path)
+        let ext = src.extension()?.to_string_lossy().into_owned();
+        if !is_safe_ext(&ext) {
+            return None;
+        }
+        let dest = dl.dir.join(format!("{vid}.{ext}"));
+        // `rename` replaces a symlink at `dest` rather than following it.
+        std::fs::rename(&src, &dest).ok()?;
+        Some(dest)
     }
 
     /// Dumps one list and queues its items (deduplicated against every
@@ -471,14 +487,15 @@ struct MediaDownload {
 }
 
 impl MediaDownload {
+    /// A non-empty regular file (never a symlink) within the cap.
     fn within_cap(&self, path: &Path) -> bool {
-        path.metadata()
-            .is_ok_and(|m| m.len() > 0 && (self.max_bytes == 0 || m.len() <= self.max_bytes))
+        dbs_connector_support::plain_file_len(path)
+            .is_some_and(|n| self.max_bytes == 0 || n <= self.max_bytes)
     }
 
-    /// A finished earlier download of `vid` (never a `.part`/temp file).
+    /// A finished earlier download of `vid`: exactly `<vid>.<ext>`, so
+    /// never a `<vid>.f137.mp4` component, `.part` or sidecar file.
     fn existing(&self, vid: &str) -> Option<PathBuf> {
-        let prefix = format!("{vid}.");
         std::fs::read_dir(&self.dir)
             .ok()?
             .filter_map(Result::ok)
@@ -488,13 +505,43 @@ impl MediaDownload {
                     .file_name()
                     .map(|n| n.to_string_lossy())
                     .unwrap_or_default();
-                name.starts_with(&prefix)
-                    && !["part", "ytdl", "temp"]
-                        .iter()
-                        .any(|x| name.ends_with(&format!(".{x}")))
+                name.strip_prefix(&format!("{vid}."))
+                    .is_some_and(|ext| is_safe_ext(ext) && !["part", "ytdl", "temp"].contains(&ext))
                     && self.within_cap(p)
             })
     }
+}
+
+fn is_safe_ext(ext: &str) -> bool {
+    !ext.is_empty() && ext.len() <= 8 && ext.chars().all(|c| c.is_ascii_alphanumeric())
+}
+
+/// Waits for `child` up to `timeout_secs` (0 = forever); on expiry kills
+/// and reaps it. Returns its stdout on success.
+fn wait_or_kill(child: &mut std::process::Child, timeout_secs: u64) -> Result<String, String> {
+    use std::io::Read;
+    let deadline =
+        (timeout_secs > 0).then(|| std::time::Instant::now() + Duration::from_secs(timeout_secs));
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if deadline.is_some_and(|d| std::time::Instant::now() >= d) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("timed out after {timeout_secs}s"));
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+            Err(e) => return Err(e.to_string()),
+        }
+    };
+    if !status.success() {
+        return Err(format!("yt-dlp exited with {status}"));
+    }
+    let mut out = String::new();
+    if let Some(mut so) = child.stdout.take() {
+        so.read_to_string(&mut out).map_err(|e| e.to_string())?;
+    }
+    Ok(out)
 }
 
 /// The bare video id of a `<list>:<id>` item, if it is safe as a file
@@ -1670,5 +1717,90 @@ esac"#,
         let bad =
             BackupItem::new("liked:../x".to_string(), "video", serde_json::json!({})).unwrap();
         assert_eq!(video_id_of(&bad), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_hung_download_is_killed_at_the_timeout() {
+        let dir = temp_dir("dl-hang");
+        let survived = dir.join("survived");
+        let bin = write_fake_yt_dlp(
+            &dir,
+            "fake-yt-dlp.sh",
+            &format!(
+                r#"case "$*" in
+  *--no-simulate*) sleep 3; touch "{}" ;;
+  *list=WL*) echo '{{"title":"WL","entries":[{{"id":"v1","title":"One"}}]}}' ;;
+  *) echo '{{"entries":[]}}' ;;
+esac"#,
+                survived.display()
+            ),
+        );
+        let mut ctx = ctx_with(None);
+        ctx.store_media = true;
+        ctx.download_dir = Some(dir.join("dl"));
+        let cfg = YouTubeConfig {
+            download_timeout: 1,
+            ..config_with_browser_cookies()
+        };
+        let mut c = YouTubeConnector::new(cfg).with_yt_dlp_bin(bin.to_string_lossy());
+        let medias: Vec<_> = events(c.fetch(&ctx))
+            .iter()
+            .filter_map(video_media)
+            .collect();
+        assert!(medias[0][0]
+            .url
+            .starts_with("https://www.youtube.com/watch"));
+        std::thread::sleep(Duration::from_secs(3));
+        assert!(!survived.exists(), "child outlived the timeout");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failed_downloads_leave_no_partial_files() {
+        let dir = temp_dir("dl-fail");
+        let bin = write_fake_yt_dlp(
+            &dir,
+            "fake-yt-dlp.sh",
+            r#"case "$*" in
+  *--no-simulate*)
+    for a in "$@"; do [ "$p" = -o ] && out="$a"; p="$a"; done
+    head -c 9999 /dev/zero > "$(echo "$out" | sed 's/%(ext)s/f137.mp4/')"
+    exit 1 ;;
+  *list=WL*) echo '{"title":"WL","entries":[{"id":"v1","title":"One"}]}' ;;
+  *) echo '{"entries":[]}' ;;
+esac"#,
+        );
+        let mut ctx = ctx_with(None);
+        ctx.store_media = true;
+        ctx.max_media_bytes = 1024;
+        ctx.download_dir = Some(dir.join("dl"));
+        let mut c = YouTubeConnector::new(config_with_browser_cookies())
+            .with_yt_dlp_bin(bin.to_string_lossy());
+        let _ = events(c.fetch(&ctx));
+        let left: Vec<_> = std::fs::read_dir(dir.join("dl")).unwrap().collect();
+        assert!(left.is_empty(), "leftovers: {left:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn existing_ignores_components_symlinks_and_partials() {
+        let dir = temp_dir("existing");
+        let dl = MediaDownload {
+            dir: dir.clone(),
+            max_bytes: 100,
+        };
+        std::fs::write(dir.join("v1.f137.mp4"), b"video-only").unwrap();
+        std::fs::write(dir.join("v1.mp4.part"), b"half").unwrap();
+        std::fs::write(dir.join("v1.part"), b"half").unwrap();
+        let outside = dir.join("outside");
+        std::fs::write(&outside, b"secret").unwrap();
+        std::os::unix::fs::symlink(&outside, dir.join("v1.mp4")).unwrap();
+        assert_eq!(dl.existing("v1"), None);
+        std::fs::remove_file(dir.join("v1.mp4")).unwrap();
+        std::fs::write(dir.join("v1.mp4"), vec![0u8; 500]).unwrap();
+        assert_eq!(dl.existing("v1"), None, "over the cap");
+        std::fs::write(dir.join("v1.mp4"), b"ok").unwrap();
+        assert_eq!(dl.existing("v1"), Some(dir.join("v1.mp4")));
     }
 }
