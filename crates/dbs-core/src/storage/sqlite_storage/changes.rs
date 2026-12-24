@@ -33,20 +33,24 @@ impl SqliteStorage {
         runs.into_iter()
             .map(|(sid, name, run_id, finished_at)| {
                 let changes = self.run_revisions(run_id)?;
-                let total: i64 = self
+                // Live items as of just before this run, rebuilt from
+                // revisions so later or in-flight runs cannot skew it.
+                let live_before: i64 = self
                     .conn
                     .query_row(
-                        "SELECT COUNT(*) FROM items WHERE source_id = ?1",
-                        params![sid],
+                        "SELECT COUNT(*) FROM items i WHERE i.source_id = ?1 AND COALESCE(\
+                         (SELECT change_kind FROM item_revisions \
+                          WHERE item_id = i.id AND captured_run_id < ?2 \
+                          ORDER BY revision DESC LIMIT 1), 'deleted') != 'deleted'",
+                        params![sid, run_id],
                         |r| r.get(0),
                     )
-                    .map_err(|e| storage_err("failed to count items", e))?;
-                let created = changes.iter().filter(|c| c.kind == "created").count() as u64;
+                    .map_err(|e| storage_err("failed to count prior live items", e))?;
                 Ok(RunChanges {
                     source: name,
                     run_id,
                     finished_at,
-                    known_before: (total.max(0) as u64).saturating_sub(created),
+                    known_before: live_before.max(0) as u64,
                     changes,
                 })
             })
@@ -57,7 +61,8 @@ impl SqliteStorage {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT i.external_id, i.url, rv.change_kind, rv.title, rv.raw_json, \
+                "SELECT i.external_id, CASE WHEN i.revision = rv.revision THEN i.url END, \
+                        rv.revision, rv.change_kind, rv.title, rv.raw_json, \
                         pv.title, pv.raw_json \
                  FROM item_revisions rv JOIN items i ON i.id = rv.item_id \
                  LEFT JOIN item_revisions pv \
@@ -70,11 +75,12 @@ impl SqliteStorage {
                 Ok(RawChange {
                     external_id: r.get(0)?,
                     url: r.get(1)?,
-                    kind: r.get(2)?,
-                    title: r.get(3)?,
-                    raw_json: r.get(4)?,
-                    prev_title: r.get(5)?,
-                    prev_raw_json: r.get(6)?,
+                    revision: r.get(2)?,
+                    kind: r.get(3)?,
+                    title: r.get(4)?,
+                    raw_json: r.get(5)?,
+                    prev_title: r.get(6)?,
+                    prev_raw_json: r.get(7)?,
                 })
             })
             .map_err(|e| storage_err("failed to read run revisions", e))?;

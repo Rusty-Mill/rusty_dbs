@@ -16,6 +16,7 @@ use serde_json::Value;
 pub struct RawChange {
     pub external_id: String,
     pub url: Option<String>,
+    pub revision: i64,
     /// `created`, `updated`, `deleted` or `undeleted`.
     pub kind: String,
     pub title: Option<String>,
@@ -31,7 +32,7 @@ pub struct RunChanges {
     pub source: String,
     pub run_id: i64,
     pub finished_at: Option<String>,
-    /// Items the source held before this run (live + deleted).
+    /// Live items the source held just before this run.
     pub known_before: u64,
     pub changes: Vec<RawChange>,
 }
@@ -86,10 +87,28 @@ fn text_lines(title: Option<&str>, raw: &str) -> Vec<String> {
     out
 }
 
+/// Largest `n * m` LCS table [`line_diff`] will build (4 MiB of `u32`s);
+/// beyond it the diff degrades to a one-line size summary.
+const MAX_LCS_CELLS: usize = 1 << 20;
+
 /// Changed lines between `old` and `new` via a longest-common-subsequence
 /// walk, as `-`/`+` lines, truncated to `max` with a trailing marker.
+/// Common head and tail lines are trimmed first; memory is bounded by
+/// [`MAX_LCS_CELLS`].
 pub fn line_diff(old: &[String], new: &[String], max: usize) -> Vec<String> {
+    let head = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+    let (old, new) = (&old[head..], &new[head..]);
+    let tail = old
+        .iter()
+        .rev()
+        .zip(new.iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let (old, new) = (&old[..old.len() - tail], &new[..new.len() - tail]);
     let (n, m) = (old.len(), new.len());
+    if n.saturating_mul(m) > MAX_LCS_CELLS {
+        return vec![format!("... too large to diff: -{n} +{m} lines")];
+    }
     let mut lcs = vec![vec![0u32; m + 1]; n + 1];
     for i in (0..n).rev() {
         for j in (0..m).rev() {
@@ -135,7 +154,9 @@ pub fn build_digest(run: &RunChanges, safety_fraction: f64, max_diff_lines: usiz
     for c in &run.changes {
         match c.kind.as_str() {
             "created" => d.added.push(label(c)),
-            "deleted" => deleted.push(label(c)),
+            // Revision 1 as `deleted` is an item first seen already
+            // deleted upstream: a tombstone, not something that vanished.
+            "deleted" if c.revision > 1 => deleted.push(label(c)),
             "undeleted" => d.restored.push(label(c)),
             "updated" => {
                 let new = text_lines(c.title.as_deref(), &c.raw_json);
@@ -219,6 +240,7 @@ mod tests {
     fn ch(id: &str, kind: &str, raw: &str, prev: Option<&str>) -> RawChange {
         RawChange {
             external_id: id.into(),
+            revision: 2,
             url: None,
             kind: kind.into(),
             title: Some(format!("T{id}")),
@@ -295,6 +317,28 @@ mod tests {
         let d = build_digest(&run(10, changes), 0.5, 20);
         assert_eq!(d.deleted_upstream.len(), 5);
         assert_eq!(d.deletes_suppressed, None);
+    }
+
+    #[test]
+    fn first_seen_tombstone_is_not_deletion_news() {
+        let mut t = ch("1", "deleted", "{}", None);
+        t.revision = 1;
+        let d = build_digest(
+            &run(10, vec![t, ch("2", "deleted", "{}", Some("{}"))]),
+            0.5,
+            20,
+        );
+        assert_eq!(d.deleted_upstream, ["T2"]);
+    }
+
+    #[test]
+    fn huge_diff_is_bounded_not_allocated() {
+        let old: Vec<String> = (0..5000).map(|i| format!("a{i}")).collect();
+        let new: Vec<String> = (0..5000).map(|i| format!("b{i}")).collect();
+        assert_eq!(
+            line_diff(&old, &new, 0),
+            ["... too large to diff: -5000 +5000 lines"]
+        );
     }
 
     #[test]
