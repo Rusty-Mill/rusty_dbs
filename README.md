@@ -100,7 +100,7 @@ cargo run -p dbs-cli -- serve --allow-setup
 The `dbs` binary (`crates/dbs-cli`) is a thin renderer over `dbs-core`;
 every subcommand — `init`, `backup`, `status`, `history`, `items`, `stats`,
 `export`/`export-notes`/`export-profiles`/`export-wiki`, `verify`,
-`restore`, `decrypt`, `doctor`, `update-ytdlp`, `maintain`, `schedule`,
+`restore`, `decrypt`, `doctor`, `check-freshness`, `update-ytdlp`, `maintain`, `schedule`,
 `serve`, `capture`, `sources`, `connectors`, `research`, `version` — is
 fully wired to real behavior. Run `dbs --help` or `dbs <subcommand>
 --help` for the full flag reference.

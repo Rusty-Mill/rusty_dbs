@@ -50,6 +50,25 @@ pub fn elapsed_ms(from: Timestamp, to: Timestamp) -> i64 {
     i64::try_from(to.duration_since(from).as_millis().max(0)).unwrap_or(i64::MAX)
 }
 
+/// Parses a compact age such as `90s`, `45m`, `36h` or `2d` (positive,
+/// integer, one unit suffix required).
+pub fn parse_age(text: &str) -> Option<SignedDuration> {
+    let text = text.trim();
+    let unit = text.chars().last()?;
+    let n: i64 = text[..text.len() - unit.len_utf8()]
+        .parse()
+        .ok()
+        .filter(|n| *n > 0)?;
+    let secs = match unit {
+        's' => 1,
+        'm' => 60,
+        'h' => 3600,
+        'd' => 86_400,
+        _ => return None,
+    };
+    n.checked_mul(secs).map(SignedDuration::from_secs)
+}
+
 /// Parses an ISO-8601 timestamp (`Z`, an explicit offset, or no offset at
 /// all) into an aware UTC timestamp. A `None` value, an empty/
 /// whitespace-only string, or unparseable text all return `None`. A
@@ -74,6 +93,25 @@ pub fn parse_iso(value: Option<&str>) -> Option<Timestamp> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parse_age_accepts_units_and_rejects_junk() {
+        assert_eq!(parse_age("36h"), Some(SignedDuration::from_hours(36)));
+        assert_eq!(parse_age(" 2d "), Some(SignedDuration::from_hours(48)));
+        assert_eq!(parse_age("90s"), Some(SignedDuration::from_secs(90)));
+        for bad in [
+            "",
+            "h",
+            "36",
+            "0h",
+            "-1h",
+            "1.5h",
+            "3w",
+            "9223372036854775807d",
+        ] {
+            assert_eq!(parse_age(bad), None, "{bad}");
+        }
+    }
     use jiff::civil::date;
     fn ts(y: i16, mo: i8, d: i8, h: i8, mi: i8, s: i8) -> Timestamp {
         date(y, mo, d)
