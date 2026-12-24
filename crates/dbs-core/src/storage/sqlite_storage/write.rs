@@ -130,6 +130,12 @@ pub(super) fn update_item(
         // (`store_media` turned on, a download retried) land here.
         if store_media && brings_new_media(tx, ex.id, it, max_media_bytes)? {
             replace_media(tx, ex.id, it, now, store_media, max_media_bytes)?;
+            // New archived bytes are a change an incremental export must see.
+            tx.execute(
+                "UPDATE items SET last_changed_at=?1 WHERE id=?2",
+                params![now, ex.id],
+            )
+            .map_err(|e| storage_err("failed to bump item last_changed_at", e))?;
         }
         res.unchanged += 1;
     }
@@ -247,6 +253,15 @@ fn brings_new_media(
     Ok(false)
 }
 
+/// Stored columns of an already-archived media blob.
+struct KeptBlob {
+    local_path: Option<String>,
+    sha: Option<String>,
+    fetched_at: Option<String>,
+    data: Option<Vec<u8>>,
+    byte_size: Option<i64>,
+}
+
 /// Deletes then re-inserts every media row for `item_id` — a no-op when
 /// `it.media` is empty, matching the reference (items that never declare
 /// media never touch the `media` table). `OR REPLACE` (not `OR IGNORE`):
@@ -263,6 +278,35 @@ pub(super) fn replace_media(
     if it.media.is_empty() {
         return Ok(());
     }
+    // Bytes already archived survive a refresh in which this entry's
+    // download failed (no new bytes): carry the stored columns over.
+    let mut kept: HashMap<String, KeptBlob> = HashMap::new();
+    {
+        let mut stmt = tx
+            .prepare(
+                "SELECT url, local_path, sha256, fetched_at, data, byte_size
+                 FROM media WHERE item_id=?1 AND data IS NOT NULL",
+            )
+            .map_err(|e| storage_err("failed to read existing media", e))?;
+        let rows = stmt
+            .query_map(params![item_id], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    KeptBlob {
+                        local_path: r.get(1)?,
+                        sha: r.get(2)?,
+                        fetched_at: r.get(3)?,
+                        data: r.get(4)?,
+                        byte_size: r.get(5)?,
+                    },
+                ))
+            })
+            .map_err(|e| storage_err("failed to read existing media", e))?;
+        for row in rows {
+            let (url, blob) = row.map_err(|e| storage_err("failed to read media row", e))?;
+            kept.insert(url, blob);
+        }
+    }
     tx.execute("DELETE FROM media WHERE item_id=?1", params![item_id])
         .map_err(|e| storage_err("failed to clear existing media", e))?;
     for raw in &it.media {
@@ -278,7 +322,14 @@ pub(super) fn replace_media(
         } else {
             (None, None, None, None)
         };
-        let fetched_at = data.as_ref().map(|_| now.to_string());
+        let mut fetched_at = data.as_ref().map(|_| now.to_string());
+        let (mut data, mut byte_size, mut sha, mut local_path) = (data, byte_size, sha, local_path);
+        if data.is_none() {
+            if let Some(k) = kept.remove(&m.url) {
+                (data, byte_size, sha, local_path, fetched_at) =
+                    (k.data, k.byte_size, k.sha, k.local_path, k.fetched_at);
+            }
+        }
         tx.execute(
             "INSERT OR REPLACE INTO media
                  (item_id, url, kind, filename, mime, local_path, sha256, fetched_at, data, byte_size)
