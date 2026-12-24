@@ -505,6 +505,9 @@ pub fn run_connector_subprocess_canary(
         reconcile_scopes = None;
     }
 
+    // Judged before any deletion sweep: a drifted listing must not sweep.
+    let suspect = hold_cursor.then(|| tally.verdict(&canary)).flatten();
+
     let (status, error): (RunStatus, Option<String>) = match terminal {
         None if cancelled => {
             if !buffer.is_empty() || !committed_any {
@@ -550,6 +553,7 @@ pub fn run_connector_subprocess_canary(
             if let Some(scopes) = reconcile_scopes {
                 if matches!(mode.as_str(), "full" | "reconcile")
                     && capabilities.supports_full_enumeration
+                    && suspect.is_none()
                 {
                     let outcome = sweep_deletions(
                         storage,
@@ -583,23 +587,21 @@ pub fn run_connector_subprocess_canary(
     let mut status = status;
     let mut cursor_after = last_cursor;
     if hold_cursor {
-        match tally.verdict(&canary) {
-            Some(reason) => {
-                warnings.push(reason);
-                if status == RunStatus::Success {
-                    status = RunStatus::Suspect;
-                }
-                cursor_after = initial_cursor_held;
+        if let Some(reason) = suspect {
+            warnings.push(reason);
+            if status == RunStatus::Success {
+                status = RunStatus::Suspect;
             }
-            None if cursor_after.is_some() => {
-                storage.save_cursor(
-                    source_id,
-                    cursor_after.as_ref(),
-                    stats.max_updated_at.as_deref(),
-                    run_id,
-                )?;
-            }
-            None => {}
+            cursor_after = initial_cursor_held;
+        } else {
+            // Also persists the watermark for a run that gave no checkpoint
+            // (the initial cursor is kept as is).
+            storage.save_cursor(
+                source_id,
+                cursor_after.as_ref().or(initial_cursor_held.as_ref()),
+                stats.max_updated_at.as_deref(),
+                run_id,
+            )?;
         }
     }
 

@@ -517,6 +517,17 @@ pub fn load_config(path: &Path) -> Result<Config, DbsError> {
         .transpose()?
         .unwrap_or_default();
 
+    let canary = crate::canary::Canary {
+        threshold: as_f64_or(table_get(&dbs_section, "canary_threshold"), 0.2),
+        min_items: u64::from(as_u32_or(table_get(&dbs_section, "canary_min_items"), 20)),
+    };
+    if !(0.0..=1.0).contains(&canary.threshold) {
+        return Err(DbsError::Config(format!(
+            "canary_threshold must be between 0 and 1, not {}",
+            canary.threshold
+        )));
+    }
+
     let resolved_path = path
         .canonicalize()
         .map_err(|e| DbsError::Config(format!("failed to resolve {}: {e}", path.display())))?;
@@ -541,10 +552,7 @@ pub fn load_config(path: &Path) -> Result<Config, DbsError> {
         http_rate_limit_per_min: as_u32_or(table_get(&dbs_section, "http_rate_limit_per_min"), 120),
         batch_max: as_u32_or(table_get(&dbs_section, "batch_max"), 500),
         sweep_safety_fraction: as_f64_or(table_get(&dbs_section, "sweep_safety_fraction"), 0.5),
-        canary: crate::canary::Canary {
-            threshold: as_f64_or(table_get(&dbs_section, "canary_threshold"), 0.2),
-            min_items: u64::from(as_u32_or(table_get(&dbs_section, "canary_min_items"), 20)),
-        },
+        canary,
         parallel: as_u32_or(table_get(&dbs_section, "parallel"), 1),
         sources,
         connectors,
@@ -697,6 +705,17 @@ database = \"dbs.sqlite3\"
         );
         let err = load_config(&file.path).unwrap_err();
         assert!(matches!(err, DbsError::Config(_)));
+    }
+
+    #[test]
+    fn load_config_rejects_out_of_range_canary_threshold() {
+        for bad in ["1.1", "-0.1", "nan"] {
+            let file = write_temp_toml(&format!("[dbs]\ncanary_threshold = {bad}\n"));
+            let err = load_config(&file.path).unwrap_err();
+            assert!(matches!(err, DbsError::Config(_)), "{bad}");
+        }
+        let ok = write_temp_toml("[dbs]\ncanary_threshold = 1.0\n");
+        assert!(load_config(&ok.path).is_ok());
     }
 
     #[test]

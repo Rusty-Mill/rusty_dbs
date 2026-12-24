@@ -820,3 +820,46 @@ fn at_the_threshold_the_run_succeeds_and_the_cursor_advances() {
     let cursor = storage.load_cursor(source_id).unwrap().0.unwrap();
     assert_eq!(cursor.value, serde_json::json!({"page": 2}));
 }
+
+#[test]
+fn a_suspect_run_does_not_sweep_deletions() {
+    let (mut storage, source_id) = open_storage_with_source();
+    let caps = Capabilities {
+        supports_full_enumeration: true,
+        ..Capabilities::default()
+    };
+    let mut last = None;
+    for bad in [0, 4] {
+        let run_id = storage
+            .begin_run(source_id, "rusty_dbs:fixture", "full", None)
+            .unwrap();
+        let mut rc = connector(
+            &["run", "canary", "10", &bad.to_string(), "sweep"],
+            caps.clone(),
+        );
+        rc.handshake.required_fields = vec!["title".to_string()];
+        last = Some(
+            dbs_core::run_connector_subprocess_canary(
+                &mut storage,
+                &rc,
+                wire_ctx(source_id, run_id, "full"),
+                0.5,
+                500,
+                None,
+                None,
+                dbs_core::canary::Canary {
+                    threshold: 0.2,
+                    min_items: 10,
+                },
+            )
+            .unwrap(),
+        );
+    }
+    let outcome = last.unwrap();
+    assert_eq!(outcome.status, dbs_core::models::RunStatus::Suspect);
+    assert_eq!(outcome.stats.deleted, 0, "no sweep on a suspect run");
+    assert_eq!(
+        storage.live_external_ids(source_id, None).unwrap().len(),
+        10
+    );
+}
