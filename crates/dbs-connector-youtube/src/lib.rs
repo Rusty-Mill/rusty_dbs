@@ -545,13 +545,13 @@ fn wait_or_kill(
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) if deadline.is_some_and(|d| std::time::Instant::now() >= d) => {
-                kill_group(pgid);
+                let _ = kill_group(pgid);
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err(format!("timed out after {timeout_secs}s"));
             }
             Ok(None) if std::fs::metadata(stdout_path).is_ok_and(|m| m.len() > STDOUT_CAP) => {
-                kill_group(pgid);
+                let _ = kill_group(pgid);
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err("runaway stdout".to_string());
@@ -560,8 +560,9 @@ fn wait_or_kill(
             Err(e) => return Err(e.to_string()),
         }
     };
-    // Whatever the outcome, no descendant may keep writing afterwards.
-    kill_group(pgid);
+    // Whatever the outcome, no descendant may keep writing afterwards;
+    // if we can't guarantee that, the download is not published.
+    kill_group(pgid)?;
     if status.success() {
         Ok(())
     } else {
@@ -570,20 +571,31 @@ fn wait_or_kill(
 }
 
 /// SIGKILLs the process group led by `pgid` (set up by `process_group(0)`).
+/// A non-zero `kill` exit just means the group is already empty; only a
+/// failure to run `kill` at all is an error (containment unproven).
+///
+/// Residual: the leader is reaped (`try_wait`) before this runs, so with
+/// no surviving descendants the id could in theory be reused first. That
+/// needs a full PID wrap within milliseconds; avoiding it would need
+/// `waitid(WNOWAIT)`, i.e. `unsafe` and a `libc` dependency.
 #[cfg(unix)]
-fn kill_group(pgid: u32) {
-    let _ = Command::new("kill")
+fn kill_group(pgid: u32) -> Result<(), String> {
+    Command::new("kill")
         .arg("-KILL")
         .arg("--")
         .arg(format!("-{pgid}"))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status();
+        .status()
+        .map(|_| ())
+        .map_err(|e| format!("cannot terminate download process group: {e}"))
 }
 
 #[cfg(not(unix))]
-fn kill_group(_pgid: u32) {}
+fn kill_group(_pgid: u32) -> Result<(), String> {
+    Ok(())
+}
 
 /// The printed-path file, read at most `STDOUT_CAP` bytes.
 fn read_capped(path: &Path) -> Result<String, String> {
@@ -1947,5 +1959,12 @@ esac"#,
         assert!(medias[0][0]
             .url
             .starts_with("https://www.youtube.com/watch"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn kill_group_on_an_empty_group_is_ok() {
+        // An id with no such group: `kill` exits non-zero, which is fine.
+        assert!(kill_group(4_000_000).is_ok());
     }
 }
