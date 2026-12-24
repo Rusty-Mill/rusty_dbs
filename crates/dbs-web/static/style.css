@@ -992,3 +992,24 @@ form.card.pad.form-grid { max-width: 720px; display: grid; grid-template-columns
 .new-meta { color: var(--text-2); font-size: 12px; white-space: nowrap; }
 td.strong { font-weight: 600; }
 td.note-err { color: var(--err); white-space: normal; }
+
+/* Revision diff + saved searches (library.js) */
+.saved-bar { margin-left: auto; display: inline-flex; gap: 6px; align-items: center; }
+.saved-bar select { max-width: 180px; }
+.rev-section { margin-top: 16px; }
+.rev-section h4 { font-family: var(--display); margin: 0 0 8px; }
+.rev-diff { margin-top: 8px; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.rev-row { display: grid; grid-template-columns: minmax(80px, 28%) 1fr 1fr; gap: 8px; padding: 6px 10px; font-size: 12px; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+.rev-row:first-child { border-top: 0; }
+.rev-row del { background: var(--err-soft); color: var(--err); text-decoration: line-through; }
+.rev-row ins { background: var(--ok-soft); color: var(--ok); text-decoration: none; }
+.rev-row.added del, .rev-row.removed ins { display: none; }
+.rev-row.added ins { grid-column: 2 / 4; }
+.rev-row.removed del { grid-column: 2 / 4; }
+.rev-path { color: var(--text-2); }
+@media (max-width: 600px) {
+  .rev-row { grid-template-columns: 1fr; }
+  .rev-row.added ins, .rev-row.removed del { grid-column: auto; }
+  .saved-bar { margin-left: 0; width: 100%; }
+}
+.rev-section select { flex: 1 1 0; min-width: 0; }

@@ -72,6 +72,11 @@ const STATIC_ASSETS: &[StaticAsset] = &[
         content_type: "text/javascript; charset=utf-8",
     },
     StaticAsset {
+        name: "library.js",
+        bytes: include_bytes!("../static/library.js"),
+        content_type: "text/javascript; charset=utf-8",
+    },
+    StaticAsset {
         name: "style.css",
         bytes: include_bytes!("../static/style.css"),
         content_type: "text/css; charset=utf-8",
