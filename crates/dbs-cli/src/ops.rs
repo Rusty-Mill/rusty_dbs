@@ -535,6 +535,9 @@ pub(super) fn cmd_restore_drill(
                 l.sources, l.items, l.revisions
             );
         }
+        for w in &report.warnings {
+            println!("  WARNING: {w}");
+        }
         for p in &report.problems {
             println!("  PROBLEM: {p}");
         }

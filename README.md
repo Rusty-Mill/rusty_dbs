@@ -124,10 +124,13 @@ After every fully successful `dbs backup --all`, dbs prunes revisions and writes
 `snapshots/dbs-<UTC stamp>.db[.enc]`, then deletes all but the newest `snapshot_keep`.
 If the snapshot step fails, the command exits 4 although the backup itself succeeded.
 
-**Rehearse it** (cron it weekly): `dbs restore-drill` restores the newest snapshot to a
-temp file, runs `PRAGMA integrity_check`, counts sources/items/revisions and compares
-them with the live database. Exit 0 = restorable; exit 3 = corrupt, wrong passphrase,
-or the snapshot holds more rows than the live DB (live data was lost).
+**Rehearse it** (cron it weekly): `dbs restore-drill` checks the newest snapshot: encrypted
+ones are decrypted into a private temp dir, plain ones are opened read-only in place. It runs
+`PRAGMA integrity_check` and counts sources/items/revisions. Exit 0 = the snapshot is
+sound; exit 3 = corrupt, truncated, or wrong passphrase. The comparison with the live
+database only adds warnings (live DB unreadable, or it has fewer sources/items than the
+snapshot), so a damaged live DB never blocks recovery. Revision counts are not compared
+because pruning shrinks them.
 
 **Recover:**
 

@@ -12,7 +12,7 @@ yet, so everything so far is under Unreleased.
 
 ### Added
 
-- **Automatic snapshot rotation and `dbs restore-drill`**: with `[dbs] snapshot_dir` set, a fully successful `backup --all` (not `--dry-run`) writes a timestamped `VACUUM INTO` snapshot (after revision pruning), optionally AES-GCM encrypted (`snapshot_passphrase_env`), and keeps the newest `snapshot_keep` (default 7). `dbs restore-drill [SNAPSHOT]` decrypts to a temp DB, runs `integrity_check`, counts rows and compares them with the live database; exit 3 on failure. README has the disaster-recovery runbook. The `serve` scheduler does not snapshot yet.
+- **Automatic snapshot rotation and `dbs restore-drill`**: with `[dbs] snapshot_dir` set, a fully successful `backup --all` (not `--dry-run`) writes a timestamped `VACUUM INTO` snapshot (after revision pruning), optionally AES-GCM encrypted (`snapshot_passphrase_env`), and keeps the newest `snapshot_keep` (default 7). `dbs restore-drill [SNAPSHOT]` verifies the snapshot (encrypted ones in a private temp dir, plain ones read-only in place): `integrity_check` plus row counts, with live-DB differences reported as warnings only; exit 3 if the snapshot is bad. README has the disaster-recovery runbook. The `serve` scheduler does not snapshot yet.
 - **`dbs check-freshness [--max-age 36h]`**: exits 1 when an enabled source has no success within the max age (or never ran); optional `--webhook-url` (default `[dbs] notify_url`) alert and `--ping-url` success ping, for cron/systemd dead-man monitoring. It opens the database read-only (never creates, backs up or migrates it, and never modifies the main file), but SQLite may create `-wal`/`-shm` sidecars beside a WAL database, so the directory must be writable.
 
 ### Removed
