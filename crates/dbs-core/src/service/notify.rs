@@ -267,6 +267,30 @@ mod tests {
     }
 
     #[test]
+    fn notify_results_names_the_capture_command_for_an_expired_login() {
+        let mut server = mockito::Server::new();
+        let mock = server
+            .mock("POST", "/hook")
+            .match_body(mockito::Matcher::Regex("dbs capture my-reddit".to_string()))
+            .with_status(200)
+            .create();
+        let config = Config {
+            notify_url: Some(format!("{}/hook", server.url())),
+            notify_on: NotifyOn::Failure,
+            ..test_config(HashMap::new())
+        };
+        let mut storage = FakeStorage::default();
+        let registry = ConnectorRegistry::from_resolved([]);
+        let runner = ScriptedRunner::success(BatchResult::default(), 0);
+        let service = BackupService::new(&mut storage, &config, &registry, &runner);
+
+        let mut failed = test_run_result("my-reddit", RunStatus::Failed);
+        failed.error = Some(crate::errors::needs_reauth_message("my-reddit", "expired"));
+        assert!(service.notify_results(&[failed]));
+        mock.assert();
+    }
+
+    #[test]
     fn notify_results_sends_on_a_warning_when_notify_on_is_warning() {
         let mut server = mockito::Server::new();
         let mock = server.mock("POST", "/hook").with_status(200).create();

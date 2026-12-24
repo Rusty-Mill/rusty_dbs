@@ -285,6 +285,7 @@ function sourceRow(s, { compact = false } = {}) {
   if (s.requires_vpn) row.append(el("span", { className: "badge info vpn-pill", textContent: "VPN" }));
   // One status pill: never-run sources read "not backed up yet", not "due now" + "no runs yet".
   if (s.due_now && s.last_run_status) row.append(el("span", { className: "badge warn", textContent: "due now" }));
+  if (s.needs_reauth) row.append(el("span", { className: "badge err", title: `Run: dbs capture ${s.name}`, textContent: "re-login needed" }));
   row.append(s.last_run_status ? badge(s.last_run_status) : badge("", s.enabled ? "not backed up yet" : "disabled"));
   const nextDue = !compact && !s.due_now && s.next_due_at
     ? ` · due ${fmtWhen(s.next_due_at)}` : "";

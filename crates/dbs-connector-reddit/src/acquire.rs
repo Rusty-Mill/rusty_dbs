@@ -132,6 +132,7 @@ pub enum Progress {
 pub(super) fn script_error_to_connector_error(kind: &str, message: String) -> ConnectorError {
     match kind {
         "auth" => ConnectorError::Auth(message),
+        "needs_reauth" => ConnectorError::NeedsReauth(message),
         "rate_limited" => ConnectorError::RateLimited(message),
         "config" => ConnectorError::Config(message),
         _ => ConnectorError::Transient(message),

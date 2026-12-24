@@ -469,6 +469,26 @@ fn a_connector_reported_error_is_partial_when_items_were_already_committed() {
 }
 
 #[test]
+fn a_needs_reauth_error_names_the_capture_command_for_the_source() {
+    let (mut storage, source_id) = open_storage_with_source();
+    let run_id = storage
+        .begin_run(source_id, "rusty_dbs:fixture", "incremental", None)
+        .unwrap();
+    let rc = connector(
+        &["run", "error", "needs_reauth", "session expired"],
+        Capabilities::default(),
+    );
+    let ctx = wire_ctx(source_id, run_id, "incremental");
+    let source = ctx.source_name.clone();
+    let outcome = run_connector_subprocess(&mut storage, &rc, ctx, 0.5, 500, None).unwrap();
+
+    let err = outcome.error.unwrap();
+    assert!(err.starts_with("needs_reauth:"), "{err}");
+    assert!(err.contains(&format!("dbs capture {source}")), "{err}");
+    assert!(dbs_core::errors::is_needs_reauth(&err));
+}
+
+#[test]
 fn a_malformed_line_is_a_contract_violation() {
     let (mut storage, source_id) = open_storage_with_source();
     let run_id = storage

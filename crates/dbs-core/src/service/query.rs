@@ -10,6 +10,13 @@ use crate::models::{ConnectorInfo, SourceStatus};
 use crate::storage::{ExportQuery, ItemRow};
 use crate::timeutil::parse_iso;
 
+/// Whether a stored run row failed with a [`crate::errors::needs_reauth_message`].
+fn run_needs_reauth(run: Option<&ItemRow>) -> bool {
+    run.and_then(|r| r.get("error"))
+        .and_then(|v| v.as_str())
+        .is_some_and(crate::errors::is_needs_reauth)
+}
+
 impl<'a> BackupService<'a> {
     /// One [`SourceStatus`] per named source (every configured source if
     /// `name` is `None`, sorted by name — see [`BackupAllOptions`]'s doc
@@ -63,6 +70,7 @@ impl<'a> BackupService<'a> {
                     run_count: 0,
                     watermark: None,
                     has_interrupted_runs: false,
+                    needs_reauth: false,
                     schedule,
                     next_due_at: next_due,
                     due_now,
@@ -94,6 +102,7 @@ impl<'a> BackupService<'a> {
                 has_interrupted_runs: recent
                     .iter()
                     .any(|r| r.get("status").and_then(|v| v.as_str()) == Some("interrupted")),
+                needs_reauth: run_needs_reauth(last),
                 schedule,
                 next_due_at: next_due,
                 due_now,
@@ -200,6 +209,11 @@ impl<'a> BackupService<'a> {
                 sc.schedule.clone().map(Value::from).unwrap_or(Value::Null),
             );
             row.insert("backed_up".to_string(), Value::from(backed_up));
+            let needs_reauth = match self.storage.get_source(name)? {
+                Some(src) => run_needs_reauth(self.storage.recent_runs(Some(src.id), 1)?.first()),
+                None => false,
+            };
+            row.insert("needs_reauth".to_string(), Value::from(needs_reauth));
             // The file's literal options (`${ENV}` references intact), or null
             // when they can't be read and verified: never the expanded values.
             let options = raw.get(name).cloned().unwrap_or(Value::Null);

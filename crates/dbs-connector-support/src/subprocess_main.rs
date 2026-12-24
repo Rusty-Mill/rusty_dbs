@@ -226,6 +226,7 @@ fn error_outcome(e: &ConnectorError) -> WireOutcome {
     let (kind, message) = match e {
         ConnectorError::Config(m) => (WireErrorKind::Config, m.clone()),
         ConnectorError::Auth(m) => (WireErrorKind::Auth, m.clone()),
+        ConnectorError::NeedsReauth(m) => (WireErrorKind::NeedsReauth, m.clone()),
         ConnectorError::Contract(m) => (WireErrorKind::Contract, m.clone()),
         ConnectorError::Transient(m) => (WireErrorKind::Transient, m.clone()),
         ConnectorError::RateLimited(m) => (WireErrorKind::RateLimited, m.clone()),

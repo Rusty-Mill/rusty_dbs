@@ -124,6 +124,7 @@ fn run_fixture(args: &mut dyn Iterator<Item = String>) {
             let kind = match args.next().as_deref() {
                 Some("config") => WireErrorKind::Config,
                 Some("auth") => WireErrorKind::Auth,
+                Some("needs_reauth") => WireErrorKind::NeedsReauth,
                 Some("contract") => WireErrorKind::Contract,
                 Some("rate_limited") => WireErrorKind::RateLimited,
                 _ => WireErrorKind::Transient,

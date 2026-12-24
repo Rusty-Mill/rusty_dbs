@@ -924,6 +924,7 @@ const ACQUIRE_TIMEOUT: Duration = Duration::from_secs(900);
 fn script_error_to_connector_error(kind: &str, message: String) -> ConnectorError {
     match kind {
         "auth" => ConnectorError::Auth(message),
+        "needs_reauth" => ConnectorError::NeedsReauth(message),
         "rate_limited" => ConnectorError::RateLimited(message),
         "config" => ConnectorError::Config(message),
         _ => ConnectorError::Transient(message),
@@ -1206,7 +1207,7 @@ impl Connector for SkoolConnector {
             .unwrap_or_default();
 
         if auto_discover && communities.is_empty() {
-            out.push(Err(ConnectorError::Auth(
+            out.push(Err(ConnectorError::NeedsReauth(
                 "skool: could not auto-detect any joined communities — the captured session may \
                  be degraded (still loads pages, but reports no memberships). If the session is \
                  actually fine and the account has joined communities, set `communities` \
@@ -2292,6 +2293,10 @@ mod tests {
         assert!(matches!(
             acquire_with_error_kind(&dir, "auth"),
             Err(ConnectorError::Auth(_))
+        ));
+        assert!(matches!(
+            acquire_with_error_kind(&dir, "needs_reauth"),
+            Err(ConnectorError::NeedsReauth(_))
         ));
         assert!(matches!(
             acquire_with_error_kind(&dir, "config"),

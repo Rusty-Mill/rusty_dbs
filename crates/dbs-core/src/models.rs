@@ -374,6 +374,10 @@ pub struct SourceStatus {
     pub run_count: u64,
     pub watermark: Option<Timestamp>,
     pub has_interrupted_runs: bool,
+    /// The last run failed because the captured login expired — fix with
+    /// `dbs capture <name>`.
+    #[serde(default)]
+    pub needs_reauth: bool,
     #[serde(default = "SourceStatus::default_schedule")]
     pub schedule: String,
     /// `None` means due right now.

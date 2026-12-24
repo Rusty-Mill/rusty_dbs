@@ -138,7 +138,7 @@ def _load_next_data(page: Any, url: str) -> Any:
 
     if "/login" in (page.url or ""):
         _fail(
-            "auth",
+            "needs_reauth",
             "the captured Skool session is not logged in -- re-run the 'Skool "
             "login' capture (log in, then CLOSE the window).",
         )
