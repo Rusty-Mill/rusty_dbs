@@ -48,6 +48,7 @@ use crate::registry::ConnectorRegistry;
 use crate::storage::Storage;
 
 mod backup;
+mod budget;
 mod doctor;
 mod export;
 mod freshness;

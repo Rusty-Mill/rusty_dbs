@@ -87,6 +87,13 @@ pub fn is_needs_reauth(error: &str) -> bool {
     error.starts_with(NEEDS_REAUTH_TAG)
 }
 
+/// Whether a stored run error text came from a retryable
+/// [`ConnectorError`] (its `Display` prefix) — the runner reports errors
+/// as text, so the in-run retry loop classifies by it.
+pub fn is_retryable_message(error: &str) -> bool {
+    error.starts_with("transient fetch error:") || error.starts_with("rate limited:")
+}
+
 impl ConnectorError {
     /// True for [`Self::Transient`] and [`Self::RateLimited`] — the run
     /// should end `partial`/`failed` and resume next time, not abort. This

@@ -138,6 +138,7 @@ async fn api_export_profiles_reports_a_sources_resolved_profile_and_overrides() 
             max_media_mb: 0,
             requires_vpn: false,
             keep_revisions: 0,
+            budget: Default::default(),
             export: Some(dbs_core::export_profile::ExportProfileOverride {
                 enabled: Some(false),
                 item_kinds: None,
