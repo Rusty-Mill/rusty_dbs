@@ -59,7 +59,9 @@ pub(super) fn build_filter(query: &ExportQuery) -> (String, Vec<SqlValue>) {
     if let Some(changed) = query.changed_since {
         // Soft-deletes bump `last_changed_at`, so tombstones fall out of
         // this one clause; no `deleted = 0` filter on this path.
-        clauses.push("i.last_changed_at >= ?".to_string());
+        // julianday: stored/cursor timestamps have variable-width fractions,
+        // so a TEXT comparison would misorder them.
+        clauses.push("julianday(i.last_changed_at) >= julianday(?)".to_string());
         params.push(SqlValue::Text(iso_z(changed)));
     } else if !query.include_deleted {
         clauses.push("i.deleted = 0".to_string());

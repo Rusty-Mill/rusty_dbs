@@ -94,6 +94,9 @@ impl<'a> BackupService<'a> {
                     file.flush().map_err(|e| {
                         DbsError::Storage(format!("failed to flush export file: {e}"))
                     })?;
+                    file.sync_all().map_err(|e| {
+                        DbsError::Storage(format!("failed to sync export file: {e}"))
+                    })?;
                     result
                 }
                 None => {
@@ -101,6 +104,9 @@ impl<'a> BackupService<'a> {
                     let result = exporter.write(&source, &mut file, query)?;
                     file.flush().map_err(|e| {
                         DbsError::Storage(format!("failed to flush export file: {e}"))
+                    })?;
+                    file.sync_all().map_err(|e| {
+                        DbsError::Storage(format!("failed to sync export file: {e}"))
                     })?;
                     result
                 }

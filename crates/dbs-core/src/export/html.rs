@@ -90,7 +90,7 @@ mod tests {
             .write(&src, &mut out, &ExportQuery::default())
             .unwrap();
         let doc = String::from_utf8(out).unwrap();
-        assert_eq!(r.item_count, 2);
+        assert_eq!(r.item_count, 1);
         assert_eq!(attr_values(&doc, "href"), vec!["https://a.test/?q=1&r=2"]);
         assert!(!doc.contains("<script>x"));
         assert!(!doc.contains("dead.test"));

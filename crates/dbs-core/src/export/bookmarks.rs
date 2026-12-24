@@ -82,6 +82,7 @@ mod tests {
                 false,
             ),
             test_row("raindrop", "gone", "https://gone.test/", true),
+            test_row("raindrop", "evil", " JaVa\tscript:alert(1)", false),
         ]);
         let mut out = Vec::new();
         let r = BookmarksExporter
@@ -95,5 +96,6 @@ mod tests {
         assert_eq!(attr_values(&doc, "ADD_DATE"), vec!["1767323045"]);
         assert!(doc.contains("A &lt;b&gt; &amp; &quot;q&quot;"));
         assert!(!doc.contains("gone.test"));
+        assert!(!doc.to_lowercase().contains("script:"));
     }
 }

@@ -450,9 +450,24 @@ fn export_changed_since_last_emits_only_changes_and_tombstones() {
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
-    assert_eq!(rows.len(), 1, "{delta}");
-    assert_eq!(rows[0]["external_id"], "1");
-    assert_eq!(rows[0]["deleted"], true);
+    // The cursor trails run start by an overlap window, so unchanged rows
+    // may be re-sent; the tombstone must be there.
+    let tomb: Vec<_> = rows.iter().filter(|r| r["deleted"] == true).collect();
+    assert_eq!(tomb.len(), 1, "{delta}");
+    assert_eq!(tomb[0]["external_id"], "1");
+
+    // An old cursor excludes rows changed before it.
+    std::fs::write(
+        dir.join("export-cursors.json"),
+        format!(
+            "{{\"{}\": \"2999-01-01T00:00:00Z\"}}",
+            dir.join("inc.ndjson").canonicalize().unwrap().display()
+        ),
+    )
+    .unwrap();
+    let third = run(&dir, &config_path, &args);
+    assert_eq!(third.status.code(), Some(0), "{third:?}");
+    assert_eq!(std::fs::read_to_string(dir.join("inc.ndjson")).unwrap(), "");
 
     let snap = run(
         &dir,

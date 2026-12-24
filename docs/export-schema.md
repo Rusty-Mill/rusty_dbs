@@ -37,9 +37,11 @@ of a field bumps the version and is noted in the changelog.
 `last_changed_at >= cursor`. A **tombstone** is simply such a row with
 `deleted: true` and `deleted_at` set: consumers apply the earlier rows,
 then delete every `(source, external_id)` that arrives as a tombstone. The first
-run (no cursor) is a full export, without tombstones. The cursor advances only
-after a successful write and is taken at run start, so a change landing
-mid-export is re-sent next time (rows are idempotent). Link-list formats
+run (no cursor) is a full export, without tombstones. The cursor is keyed by the
+resolved absolute output path, advances only after a durable (fsynced) write,
+and trails run start by 5 minutes so changes stamped by a concurrent backup
+batch are re-sent rather than missed (rows are idempotent). Run one incremental
+export at a time per config. Link-list formats
 (`html`, `bookmarks`, `opml`) are whole-library snapshots and reject the flag.
 
 ## Other formats

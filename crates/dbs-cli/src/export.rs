@@ -13,6 +13,22 @@ pub(super) fn load_env_secret_store(
     dbs_core::parse_env_file(&dir.join(".env"))
 }
 
+/// Overlap between consecutive incremental exports; see `cmd_export`.
+const CURSOR_OVERLAP_SECS: i64 = 300;
+
+/// Stable cursor key for an output path: absolute, with the parent
+/// directory canonicalized (symlinks resolved) when it exists.
+fn cursor_identity(out: &Path) -> String {
+    let abs = std::path::absolute(out).unwrap_or_else(|_| out.to_path_buf());
+    match (
+        abs.parent().and_then(|p| p.canonicalize().ok()),
+        abs.file_name(),
+    ) {
+        (Some(parent), Some(name)) => parent.join(name).display().to_string(),
+        _ => abs.display().to_string(),
+    }
+}
+
 /// Mirrors the reference's `export` command.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn cmd_export(
@@ -80,13 +96,15 @@ pub(super) fn cmd_export(
         eprintln!("--changed-since-last does not apply to the snapshot format {format:?}");
         return CONFIG_ERROR_EXIT_CODE;
     }
-    // Cursor taken at run start and saved only after a successful write.
-    let run_start = jiff::Timestamp::now();
+    // Cursor saved only after a successful write. It trails run start by
+    // CURSOR_OVERLAP_SECS because a concurrent backup batch stamps its rows
+    // before it commits; re-sent rows are idempotent, missed ones are not.
+    let run_start = dbs_core::minus_secs(jiff::Timestamp::now(), CURSOR_OVERLAP_SECS);
     let cursor_path = config_path
         .parent()
         .unwrap_or_else(|| Path::new("."))
         .join(dbs_core::export_cursor::CURSOR_FILENAME);
-    let cursor_key = out.display().to_string();
+    let cursor_key = cursor_identity(&out);
     let changed_since = if changed_since_last {
         match dbs_core::export_cursor::load_cursor(&cursor_path, &cursor_key) {
             Ok(c) => c,
@@ -484,5 +502,20 @@ pub(super) fn cmd_decrypt(
             eprintln!("{e}");
             STUB_EXIT_CODE
         }
+    }
+}
+
+#[cfg(test)]
+mod cursor_identity_tests {
+    use super::*;
+
+    #[test]
+    fn relative_and_absolute_spellings_share_one_identity() {
+        let dir = std::env::temp_dir();
+        let abs = dir.join("inc.ndjson");
+        let rel_via_dots = dir.join("sub/../inc.ndjson");
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        assert_eq!(cursor_identity(&abs), cursor_identity(&rel_via_dots));
+        assert!(Path::new(&cursor_identity(Path::new("inc.ndjson"))).is_absolute());
     }
 }

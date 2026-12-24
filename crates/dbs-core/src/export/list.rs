@@ -21,11 +21,26 @@ fn str_of<'a>(row: &'a ItemRow, key: &str) -> Option<&'a str> {
     row.get(key)?.as_str().filter(|s| !s.is_empty())
 }
 
+/// Connector-supplied URLs are untrusted: never emit script-bearing ones.
+fn is_executable_scheme(url: &str) -> bool {
+    let u: String = url
+        .chars()
+        .filter(|c| !c.is_whitespace() && !c.is_control())
+        .collect::<String>()
+        .to_ascii_lowercase();
+    ["javascript:", "data:", "vbscript:"]
+        .iter()
+        .any(|p| u.starts_with(p))
+}
+
 fn link_of(row: &ItemRow) -> Option<Link> {
     if row.get("deleted").and_then(|v| v.as_bool()) == Some(true) {
         return None;
     }
     let url = str_of(row, "url")?.to_string();
+    if is_executable_scheme(&url) {
+        return None;
+    }
     let tags = row
         .get("tags")
         .and_then(|v| v.as_array())
