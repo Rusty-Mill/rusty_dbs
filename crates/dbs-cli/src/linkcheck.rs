@@ -46,29 +46,23 @@ pub(super) fn cmd_check_links(config_path: &Path, args: CheckLinksArgs) -> i32 {
         return report_config_error(&e);
     }
     let timeout = std::time::Duration::from_secs(20);
-    let mut probe = match HttpProbe::new(timeout, args.skip_hosts.clone()) {
+    let gap = std::time::Duration::from_secs(args.delay_secs);
+    let mut probe = match HttpProbe::new(timeout, gap, args.skip_hosts.clone()) {
         Ok(p) => p,
         Err(e) => return report_config_error(&e),
     };
     let opts = Options {
         limit: args.limit,
         recheck_after,
-        host_gap: std::time::Duration::from_secs(args.delay_secs),
         skip_hosts: args.skip_hosts.clone(),
     };
-    let mut report = match check_links(
-        &mut storage,
-        &mut probe,
-        &opts,
-        jiff::Timestamp::now(),
-        &mut std::thread::sleep,
-    ) {
+    let mut report = match check_links(&mut storage, &mut probe, &opts, jiff::Timestamp::now()) {
         Ok(r) => r,
         Err(e) => return report_config_error(&e),
     };
     if let Some(dir) = &args.snapshot_dir {
         for c in report.checked.iter_mut().filter(|c| c.needs_snapshot) {
-            snapshot(&mut storage, &probe, c, dir, args.wayback);
+            snapshot(&mut storage, &mut probe, c, dir, args.wayback);
         }
     }
     print_report(&report, args.json_out);
@@ -80,7 +74,7 @@ pub(super) fn cmd_check_links(config_path: &Path, args: CheckLinksArgs) -> i32 {
 /// snapshot is retried the next time the link is checked.
 fn snapshot(
     storage: &mut SqliteStorage,
-    probe: &HttpProbe,
+    probe: &mut HttpProbe,
     c: &mut Checked,
     dir: &Path,
     wayback: bool,
@@ -100,7 +94,7 @@ fn snapshot(
     }
 }
 
-fn wayback_html(probe: &HttpProbe, url: &str) -> Option<(String, dbs_clip::FetchPath)> {
+fn wayback_html(probe: &mut HttpProbe, url: &str) -> Option<(String, dbs_clip::FetchPath)> {
     let base = dbs_clip::Url::parse(WAYBACK_BASE).ok()?;
     let capture = probe.wayback_closest(&base, url)?;
     let html = probe.fetch_html(&capture).ok()?;

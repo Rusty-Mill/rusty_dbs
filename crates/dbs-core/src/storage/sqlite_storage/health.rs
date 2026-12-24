@@ -8,7 +8,9 @@ impl HealthStore for SqliteStorage {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT i.id, i.url, COALESCE(h.fail_count, 0), h.snapshot_path \
+                "SELECT i.id, i.url, \
+                        CASE WHEN h.url = i.url THEN h.fail_count ELSE 0 END, \
+                        CASE WHEN h.url = i.url THEN h.snapshot_path END \
                  FROM items i LEFT JOIN item_health h ON h.item_id = i.id \
                  WHERE i.deleted = 0 AND (i.url LIKE 'http://%' OR i.url LIKE 'https://%') \
                    AND (h.item_id IS NULL OR h.url <> i.url OR h.checked_at < ?1) \
@@ -39,7 +41,7 @@ impl HealthStore for SqliteStorage {
         let state = probe.state.as_str();
         let dead = probe.state == LinkState::Dead;
         let ok = probe.state == LinkState::Ok;
-        // The streak only carries over while the URL is unchanged.
+        // The streak, last-ok time and snapshot only carry over while the URL is unchanged.
         self.conn
             .execute(
                 "INSERT INTO item_health(item_id, url, state, http_status, fail_count, \
@@ -48,7 +50,8 @@ impl HealthStore for SqliteStorage {
                  ON CONFLICT(item_id) DO UPDATE SET \
                    fail_count = CASE WHEN ?7 THEN 0 ELSE \
                        (CASE WHEN url = ?2 THEN fail_count ELSE 0 END) + ?5 END, \
-                   ok_at = CASE WHEN ?7 THEN ?6 ELSE ok_at END, \
+                   ok_at = CASE WHEN ?7 THEN ?6 WHEN url = ?2 THEN ok_at END, \
+                   snapshot_path = CASE WHEN url = ?2 THEN snapshot_path END, \
                    url = ?2, state = ?3, http_status = ?4, checked_at = ?6, error = ?8",
                 params![
                     item_id,

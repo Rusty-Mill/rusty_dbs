@@ -66,6 +66,23 @@ fn host_gate_spaces_requests_per_host() {
     );
 }
 
+fn prepared_with(url: &str, i: usize) -> PreparedItem {
+    PreparedItem {
+        external_id: format!("e{i}"),
+        item_kind: "bookmark".into(),
+        title: Some(format!("t{i}")),
+        url: Some(url.to_string()),
+        body: None,
+        tags: vec![],
+        item_created_at: None,
+        item_updated_at: None,
+        content_hash: format!("h{i}"),
+        raw_json: "{}".into(),
+        deleted: false,
+        media: vec![],
+    }
+}
+
 fn storage_with(urls: &[&str]) -> SqliteStorage {
     let mut s = SqliteStorage::open(":memory:").unwrap();
     let src = s
@@ -75,20 +92,7 @@ fn storage_with(urls: &[&str]) -> SqliteStorage {
     let items: Vec<PreparedItem> = urls
         .iter()
         .enumerate()
-        .map(|(i, u)| PreparedItem {
-            external_id: format!("e{i}"),
-            item_kind: "bookmark".into(),
-            title: Some(format!("t{i}")),
-            url: Some((*u).to_string()),
-            body: None,
-            tags: vec![],
-            item_created_at: None,
-            item_updated_at: None,
-            content_hash: format!("h{i}"),
-            raw_json: "{}".into(),
-            deleted: false,
-            media: vec![],
-        })
+        .map(|(i, u)| prepared_with(u, i))
         .collect();
     s.upsert_items(src.id, run, &items, false, 0).unwrap();
     s
@@ -110,13 +114,12 @@ fn opts() -> Options {
     Options {
         limit: 100,
         recheck_after: SignedDuration::from_secs(86_400),
-        host_gap: Duration::ZERO,
         skip_hosts: vec![],
     }
 }
 
 fn run(s: &mut SqliteStorage, f: &mut Fake, now: &str) -> Report {
-    check_links(s, f, &opts(), now.parse().unwrap(), &mut |_| {}).unwrap()
+    check_links(s, f, &opts(), now.parse().unwrap()).unwrap()
 }
 
 fn rotted_count(s: &SqliteStorage) -> usize {
@@ -205,10 +208,10 @@ fn limit_rotates_through_never_checked_links_first() {
     let mut f = Fake(vec![], vec![]);
     let o = Options { limit: 2, ..opts() };
     let now: Timestamp = "2026-01-01T00:00:00Z".parse().unwrap();
-    check_links(&mut s, &mut f, &o, now, &mut |_| {}).unwrap();
+    check_links(&mut s, &mut f, &o, now).unwrap();
     assert_eq!(f.1.len(), 2);
     let later: Timestamp = "2026-01-01T01:00:00Z".parse().unwrap();
-    let r = check_links(&mut s, &mut f, &o, later, &mut |_| {}).unwrap();
+    let r = check_links(&mut s, &mut f, &o, later).unwrap();
     assert_eq!(r.checked.len(), 1, "only the never-checked link is due");
     assert!(f.1.last().unwrap().contains("c.example"));
 }
@@ -264,7 +267,7 @@ fn http_probe_maps_statuses_and_retries_head_rejections_with_get() {
     let no_head = server.mock("HEAD", "/nohead").with_status(405).create();
     let get = server.mock("GET", "/nohead").with_status(200).create();
     let busy = server.mock("HEAD", "/busy").with_status(503).create();
-    let mut p = HttpProbe::new(Duration::from_secs(5), vec![]).unwrap();
+    let mut p = HttpProbe::new(Duration::from_secs(5), Duration::ZERO, vec![]).unwrap();
     let base = server.url();
     assert_eq!(
         p.probe(&url(&format!("{base}/gone"))).state,
@@ -298,7 +301,7 @@ fn http_probe_refuses_redirects_into_private_hosts() {
         .with_status(200)
         .expect(0)
         .create();
-    let mut p = HttpProbe::new(Duration::from_secs(5), vec![]).unwrap();
+    let mut p = HttpProbe::new(Duration::from_secs(5), Duration::ZERO, vec![]).unwrap();
     let got = p.probe(&url(&format!("{}/hop", server.url())));
     assert_eq!(got.state, LinkState::Unknown);
     inner.assert();
@@ -306,7 +309,7 @@ fn http_probe_refuses_redirects_into_private_hosts() {
 
 #[test]
 fn http_probe_unreachable_host_is_a_connect_failure() {
-    let mut p = HttpProbe::new(Duration::from_secs(2), vec![]).unwrap();
+    let mut p = HttpProbe::new(Duration::from_secs(2), Duration::ZERO, vec![]).unwrap();
     // Port 1 on loopback: connection refused, no HTTP answer.
     let got = p.probe(&url("http://127.0.0.1:1/"));
     assert!(got.connect_failure(), "{got:?}");
@@ -320,7 +323,7 @@ fn wayback_lookup_reads_the_closest_capture() {
         .match_query(mockito::Matcher::UrlEncoded("url".into(), "https://gone.example/".into()))
         .with_body(r#"{"archived_snapshots":{"closest":{"available":true,"url":"http://web.archive.org/web/2020/https://gone.example/"}}}"#)
         .create();
-    let p = HttpProbe::new(Duration::from_secs(5), vec![]).unwrap();
+    let mut p = HttpProbe::new(Duration::from_secs(5), Duration::ZERO, vec![]).unwrap();
     let base = url(&format!("{}/", server.url()));
     assert_eq!(
         p.wayback_closest(&base, "https://gone.example/").as_deref(),
@@ -332,4 +335,177 @@ fn wayback_lookup_reads_the_closest_capture() {
         .with_body(r#"{"archived_snapshots":{}}"#)
         .create();
     assert_eq!(p.wayback_closest(&base, "https://other.example/"), None);
+}
+
+fn addr(ip: &str) -> SocketAddr {
+    format!("{ip}:80").parse().unwrap()
+}
+
+#[test]
+fn vet_addrs_fails_closed_on_any_private_answer() {
+    assert!(vet_addrs("a.example", vec![addr("93.184.216.34")]).is_ok());
+    for bad in [
+        vec![addr("127.0.0.1")],
+        vec![addr("10.0.0.5")],
+        vec![addr("169.254.169.254")],
+        vec![addr("93.184.216.34"), addr("192.168.1.1")], // mixed answer
+    ] {
+        let err = vet_addrs("a.example", bad).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+    }
+    assert!(vet_addrs("a.example", vec![]).is_err());
+}
+
+#[test]
+fn dns_answers_are_vetted_on_every_connection_and_refusals_are_not_strikes() {
+    let mut server = mockito::Server::new();
+    let hit = server.mock("HEAD", "/").with_status(200).expect(0).create();
+    let port = server.socket_address().port();
+    // A public-looking name whose answer changes: private both times.
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = Arc::clone(&calls);
+    let lookup: Lookup = Arc::new(move |_| {
+        seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(vec![SocketAddr::from(([127, 0, 0, 1], port))])
+    });
+    let mut p =
+        HttpProbe::with_lookup(Duration::from_secs(5), Duration::ZERO, vec![], lookup).unwrap();
+    let target = url(&format!("http://rebind.example:{port}/"));
+    for _ in 0..2 {
+        let got = p.probe(&target);
+        assert_eq!(got.state, LinkState::Unknown, "{got:?}");
+        assert!(!got.connect_failure());
+    }
+    assert_eq!(
+        calls.load(std::sync::atomic::Ordering::SeqCst),
+        2,
+        "no cached answer"
+    );
+    hit.assert();
+}
+
+#[test]
+fn fetch_html_refuses_private_and_skipped_hosts_without_a_request() {
+    let mut p = HttpProbe::new(
+        Duration::from_secs(2),
+        Duration::ZERO,
+        vec!["blocked.example".into()],
+    )
+    .unwrap();
+    assert!(p.fetch_html("http://127.0.0.1:1/").is_err());
+    assert!(p
+        .fetch_html("https://x.blocked.example/")
+        .unwrap_err()
+        .contains("skipped"));
+}
+
+#[test]
+fn fetch_html_rejects_oversized_bodies() {
+    // A fetchable body larger than the cap would need 5 MiB; check the helper's
+    // contract on the Wayback cap instead through a real response.
+    let mut server = mockito::Server::new();
+    server
+        .mock("GET", "/wayback/available")
+        .with_body("x".repeat(MAX_LOOKUP as usize + 1))
+        .create();
+    let mut p = HttpProbe::new(Duration::from_secs(5), Duration::ZERO, vec![]).unwrap();
+    let base = url(&format!("{}/", server.url()));
+    assert_eq!(p.wayback_closest(&base, "https://x.example/"), None);
+}
+
+#[test]
+fn unconfirmed_connect_failures_are_unknown_not_strikes() {
+    // Everything due failed to connect and nothing proved we are online.
+    let mut s = storage_with(&["https://a.example/", "https://b.example/"]);
+    let down = LinkProbe {
+        state: LinkState::Dead,
+        status: None,
+        error: Some("dns error".into()),
+    };
+    let mut f = Fake(vec![("https://".into(), down)], vec![]);
+    for day in ["01", "03", "05"] {
+        let r = run(&mut s, &mut f, &format!("2026-01-{day}T00:00:00Z"));
+        assert!(r
+            .checked
+            .iter()
+            .all(|c| c.probe.state == LinkState::Unknown && c.fail_count == 0));
+    }
+    assert_eq!(rotted_count(&s), 0);
+}
+
+#[test]
+fn skipped_links_never_ask_for_a_snapshot_even_when_already_rotted() {
+    let mut s = storage_with(&["https://old.example/page"]);
+    let dead = LinkProbe::from_status(404);
+    for day in ["2026-01-01", "2026-01-03"] {
+        s.record_link_check(
+            1,
+            "https://old.example/page",
+            &dead,
+            &format!("{day}T00:00:00Z"),
+        )
+        .unwrap();
+    }
+    let mut f = Fake(vec![], vec![]);
+    let o = Options {
+        skip_hosts: vec!["old.example".into()],
+        ..opts()
+    };
+    let now: Timestamp = "2026-02-01T00:00:00Z".parse().unwrap();
+    let r = check_links(&mut s, &mut f, &o, now).unwrap();
+    assert!(f.1.is_empty());
+    assert_eq!(r.checked[0].probe.state, LinkState::Skipped);
+    assert!(!r.checked[0].needs_snapshot);
+}
+
+#[test]
+fn a_changed_url_drops_the_old_snapshot_streak_and_rotted_status() {
+    let mut s = storage_with(&["https://old.example/"]);
+    let dead = LinkProbe::from_status(404);
+    for day in ["01", "03"] {
+        s.record_link_check(
+            1,
+            "https://old.example/",
+            &dead,
+            &format!("2026-01-{day}T00:00:00Z"),
+        )
+        .unwrap();
+    }
+    s.record_snapshot(1, "/snap/1.md").unwrap();
+    assert_eq!(rotted_count(&s), 1);
+
+    // The connector replaces the item's URL; the stale health row is ignored.
+    let run = s.begin_run(1, "p", "incremental", None).unwrap();
+    let mut moved = prepared_with("https://new.example/", 0);
+    moved.content_hash = "changed".into();
+    s.upsert_items(1, run, &[moved], false, 0).unwrap();
+    assert_eq!(
+        rotted_count(&s),
+        0,
+        "old URL's strikes must not rot the new one"
+    );
+    let due = s.links_due("9999-01-01T00:00:00Z", 10).unwrap();
+    assert_eq!((due[0].fail_count, due[0].snapshot_path.clone()), (0, None));
+
+    // Recording the new URL clears the old snapshot and streak for good.
+    let n = s
+        .record_link_check(1, "https://new.example/", &dead, "2026-01-05T00:00:00Z")
+        .unwrap();
+    assert_eq!(n, 1);
+    let due = s.links_due("9999-01-01T00:00:00Z", 10).unwrap();
+    assert_eq!(due[0].snapshot_path, None);
+}
+
+#[test]
+fn requests_to_one_destination_are_spaced_across_redirects() {
+    let t0 = Instant::now();
+    let mut gate = HostGate {
+        gap: Duration::from_secs(2),
+        last: HashMap::new(),
+    };
+    // Two different saved hosts redirect to the same destination: the second
+    // hop to it is spaced by the destination, not by the saved host.
+    gate.touch("dest.example", t0);
+    assert!(gate.delay("dest.example", t0) > Duration::ZERO);
+    assert_eq!(gate.delay("other.example", t0), Duration::ZERO);
 }

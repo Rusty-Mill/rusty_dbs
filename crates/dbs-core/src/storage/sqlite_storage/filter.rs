@@ -61,7 +61,7 @@ pub(super) fn build_filter(query: &ExportQuery) -> (String, Vec<SqlValue>) {
     }
     if query.rotted {
         clauses.push(format!(
-            "EXISTS (SELECT 1 FROM item_health h WHERE h.item_id = i.id AND h.fail_count >= {})",
+            "EXISTS (SELECT 1 FROM item_health h WHERE h.item_id = i.id AND h.url = i.url AND h.fail_count >= {})",
             crate::linkcheck::STRIKES
         ));
     }
