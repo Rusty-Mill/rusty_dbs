@@ -30,6 +30,10 @@ pub(crate) const RESERVED_SOURCE_KEYS: &[&str] = &[
     "requires_vpn",
     "keep_revisions",
     "export",
+    "max_run_seconds",
+    "max_retries",
+    "retry_backoff_seconds",
+    "rate_limit_per_min",
 ];
 
 const SECRET_KEY_HINTS: &[&str] = &[
@@ -40,6 +44,38 @@ const SECRET_KEY_HINTS: &[&str] = &[
     "apikey",
     "access_key",
 ];
+
+/// Per-source run limits, resolved from the source's keys over the
+/// `[dbs]` defaults. All-zero (the default) means no budget and no retry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct RunBudget {
+    /// Wall-clock cap for one run, retries included (0 = unlimited). On
+    /// expiry the run stops like a cancel: committed data and the cursor
+    /// are kept and the next run resumes.
+    pub max_run_seconds: u32,
+    /// Extra in-run attempts after a transient/rate-limited failure.
+    pub max_retries: u32,
+    /// First backoff wait; doubles per retry, capped at 300 s.
+    pub retry_backoff_seconds: u32,
+    /// Overrides `[dbs] http_rate_limit_per_min` for this source's
+    /// connector (0 = unlimited).
+    pub rate_limit_per_min: Option<u32>,
+}
+
+impl RunBudget {
+    fn parse(body: &toml::Table, dbs: &Value) -> Self {
+        let get = |k: &str, d: u32| as_u32_or(body.get(k).or_else(|| table_get(dbs, k)), d);
+        Self {
+            max_run_seconds: get("max_run_seconds", 0),
+            max_retries: get("max_retries", 0),
+            retry_backoff_seconds: get("retry_backoff_seconds", 5),
+            rate_limit_per_min: body
+                .get("rate_limit_per_min")
+                .and_then(Value::as_integer)
+                .map(|v| v as u32),
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct SourceConfig {
@@ -62,6 +98,8 @@ pub struct SourceConfig {
     /// `crate::export_profile::resolve_export_profile`. `None` when the
     /// source declares no export overrides at all.
     pub export: Option<crate::export_profile::ExportProfileOverride>,
+    /// Run time budget, in-run retry and rate-limit override.
+    pub budget: RunBudget,
     /// Connector-specific options: every key not in [`RESERVED_SOURCE_KEYS`].
     pub options: HashMap<String, Value>,
 }
@@ -508,6 +546,7 @@ pub fn load_config(path: &Path) -> Result<Config, DbsError> {
                     requires_vpn: as_bool_or(body.get("requires_vpn"), false),
                     keep_revisions: as_u32_or(body.get("keep_revisions"), 0),
                     export: parse_export_override(body),
+                    budget: RunBudget::parse(body, &dbs_section),
                     options,
                 },
             );
@@ -715,6 +754,44 @@ database = \"dbs.sqlite3\"
         assert_eq!(config.parallel, 1);
         assert_eq!(config.vpn_guard, VpnGuard::Skip);
         assert_eq!(config.notify_on, NotifyOn::Failure);
+    }
+
+    #[test]
+    fn run_budget_resolves_source_keys_over_dbs_defaults() {
+        let file = write_temp_toml(
+            r#"
+            [dbs]
+            max_retries = 2
+            max_run_seconds = 600
+
+            [sources.a]
+            type = "raindrop"
+            max_run_seconds = 30
+            rate_limit_per_min = 20
+
+            [sources.b]
+            type = "raindrop"
+            "#,
+        );
+        let config = load_config(&file.path).unwrap();
+        let (a, b) = (&config.sources["a"], &config.sources["b"]);
+        assert_eq!(
+            a.budget,
+            RunBudget {
+                max_run_seconds: 30,
+                max_retries: 2,
+                retry_backoff_seconds: 5,
+                rate_limit_per_min: Some(20)
+            }
+        );
+        assert_eq!(
+            (b.budget.max_run_seconds, b.budget.rate_limit_per_min),
+            (600, None)
+        );
+        assert!(
+            a.options.is_empty(),
+            "budget keys must not reach the connector"
+        );
     }
 
     #[test]

@@ -797,7 +797,9 @@ impl ConnectorRunner for SubprocessRunner<'_> {
             download_dir,
             config,
             http_timeout: self.config.http_timeout,
-            http_rate_limit_per_min: self.config.http_rate_limit_per_min,
+            http_rate_limit_per_min: sc
+                .and_then(|sc| sc.budget.rate_limit_per_min)
+                .unwrap_or(self.config.http_rate_limit_per_min),
         };
 
         run_connector_subprocess_canary(
