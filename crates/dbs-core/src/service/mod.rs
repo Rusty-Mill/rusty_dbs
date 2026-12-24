@@ -50,6 +50,7 @@ use crate::storage::Storage;
 mod backup;
 mod doctor;
 mod export;
+mod freshness;
 mod maintenance;
 mod notify;
 mod query;
@@ -60,6 +61,7 @@ mod sources;
 mod test_support;
 
 pub use backup::{BackupAllOptions, BackupSourceOptions};
+pub use freshness::{ping_url, post_stale_alert, Freshness, SourceFreshness};
 pub use runner::{ConnectorRunOutcome, ConnectorRunner, ProgressSink, UnimplementedRunner};
 pub use sources::SourceSettings;
 
@@ -70,6 +72,7 @@ pub(super) fn run_status_str(status: RunStatus) -> &'static str {
         RunStatus::Failed => "failed",
         RunStatus::Skipped => "skipped",
         RunStatus::Interrupted => "interrupted",
+        RunStatus::Suspect => "suspect",
     }
 }
 

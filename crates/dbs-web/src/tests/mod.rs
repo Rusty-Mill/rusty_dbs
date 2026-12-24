@@ -36,6 +36,7 @@ pub(super) fn test_config() -> dbs_core::Config {
         http_rate_limit_per_min: 0,
         batch_max: 500,
         sweep_safety_fraction: 0.5,
+        canary: Default::default(),
         parallel: 1,
         sources: std::collections::HashMap::new(),
         connectors: std::collections::HashMap::new(),

@@ -12,6 +12,7 @@ pub(super) fn notify_status_label(status: RunStatus) -> &'static str {
         RunStatus::Failed => "failed",
         RunStatus::Skipped => "skipped",
         RunStatus::Interrupted => "interrupted",
+        RunStatus::Suspect => "suspect",
     }
 }
 
@@ -34,7 +35,12 @@ impl<'a> BackupService<'a> {
         }
         let bad: Vec<&RunResult> = results
             .iter()
-            .filter(|r| matches!(r.status, RunStatus::Failed | RunStatus::Partial))
+            .filter(|r| {
+                matches!(
+                    r.status,
+                    RunStatus::Failed | RunStatus::Partial | RunStatus::Suspect
+                )
+            })
             .collect();
         let warned: Vec<&RunResult> = results
             .iter()
@@ -57,7 +63,10 @@ impl<'a> BackupService<'a> {
                 "\u{2022} {}: {} \u{2014} {}",
                 r.source,
                 notify_status_label(r.status),
-                r.error.as_deref().unwrap_or("no error detail")
+                r.error
+                    .as_deref()
+                    .or_else(|| r.warnings.first().map(String::as_str))
+                    .unwrap_or("no error detail")
             ));
         }
         for r in &warned {
@@ -254,6 +263,30 @@ mod tests {
         failed.error = Some("boom".to_string());
         let results = vec![failed, test_run_result("b", RunStatus::Success)];
         assert!(service.notify_results(&results));
+        mock.assert();
+    }
+
+    #[test]
+    fn notify_results_names_the_capture_command_for_an_expired_login() {
+        let mut server = mockito::Server::new();
+        let mock = server
+            .mock("POST", "/hook")
+            .match_body(mockito::Matcher::Regex("dbs capture my-reddit".to_string()))
+            .with_status(200)
+            .create();
+        let config = Config {
+            notify_url: Some(format!("{}/hook", server.url())),
+            notify_on: NotifyOn::Failure,
+            ..test_config(HashMap::new())
+        };
+        let mut storage = FakeStorage::default();
+        let registry = ConnectorRegistry::from_resolved([]);
+        let runner = ScriptedRunner::success(BatchResult::default(), 0);
+        let service = BackupService::new(&mut storage, &config, &registry, &runner);
+
+        let mut failed = test_run_result("my-reddit", RunStatus::Failed);
+        failed.error = Some(crate::errors::needs_reauth_message("my-reddit", "expired"));
+        assert!(service.notify_results(&[failed]));
         mock.assert();
     }
 

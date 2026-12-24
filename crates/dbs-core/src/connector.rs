@@ -132,6 +132,13 @@ pub trait Connector {
         &[]
     }
 
+    /// Fields every healthy item carries (see
+    /// [`crate::registry::Handshake::required_fields`]); empty disables
+    /// the schema-drift canary.
+    fn required_fields(&self) -> &[String] {
+        &[]
+    }
+
     fn display_name(&self) -> &str {
         ""
     }

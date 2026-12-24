@@ -61,12 +61,30 @@ pub enum ConnectorError {
     Config(String),
     /// Authentication failed, or a required secret is missing.
     Auth(String),
+    /// A captured login (cookies/session) has expired or was rejected;
+    /// only a fresh `dbs capture` fixes it. Distinct from [`Self::Auth`]
+    /// so notifications and the UI can name the fix.
+    NeedsReauth(String),
     /// The connector violated the plugin contract (a programming error).
     Contract(String),
     /// A temporary failure (network blip, 5xx).
     Transient(String),
     /// The upstream API rate-limited us.
     RateLimited(String),
+}
+
+/// Prefix of a run's stored error text when its login must be redone.
+pub const NEEDS_REAUTH_TAG: &str = "needs_reauth";
+
+/// The stored/notified error text for a [`ConnectorError::NeedsReauth`]:
+/// the connector's message plus the exact fix for `source`.
+pub fn needs_reauth_message(source: &str, msg: &str) -> String {
+    format!("{NEEDS_REAUTH_TAG}: {msg} \u{2014} log in again with `dbs capture {source}`")
+}
+
+/// Whether a stored run error came from [`needs_reauth_message`].
+pub fn is_needs_reauth(error: &str) -> bool {
+    error.starts_with(NEEDS_REAUTH_TAG)
 }
 
 impl ConnectorError {
@@ -84,6 +102,7 @@ impl fmt::Display for ConnectorError {
         match self {
             Self::Config(msg) => write!(f, "connector config error: {msg}"),
             Self::Auth(msg) => write!(f, "connector auth error: {msg}"),
+            Self::NeedsReauth(msg) => write!(f, "{NEEDS_REAUTH_TAG}: {msg}"),
             Self::Contract(msg) => write!(f, "connector contract violation: {msg}"),
             Self::Transient(msg) => write!(f, "transient fetch error: {msg}"),
             Self::RateLimited(msg) => write!(f, "rate limited: {msg}"),
@@ -173,6 +192,15 @@ impl From<BackupRunError> for DbsError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn needs_reauth_text_names_the_capture_command_and_round_trips() {
+        let text = needs_reauth_message("my-reddit", "session expired");
+        assert!(text.contains("dbs capture my-reddit"), "{text}");
+        assert!(is_needs_reauth(&text));
+        assert!(!is_needs_reauth("connector auth error: x"));
+        assert!(!ConnectorError::NeedsReauth("x".into()).is_retryable());
+    }
 
     #[test]
     fn transient_and_rate_limited_are_retryable() {

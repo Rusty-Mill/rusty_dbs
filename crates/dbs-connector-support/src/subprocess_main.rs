@@ -92,6 +92,7 @@ fn write_handshake(connector: &dyn Connector) {
         "export_profile": connector.export_profile(),
         "auth_capture": connector.auth_capture(),
         "volatile_fields": connector.volatile_fields(),
+        "required_fields": connector.required_fields(),
         "pip_requirements": connector.pip_requirements(),
         "needs_playwright_browser": connector.needs_playwright_browser(),
         "config_schema": connector.config_schema(),
@@ -225,6 +226,7 @@ fn error_outcome(e: &ConnectorError) -> WireOutcome {
     let (kind, message) = match e {
         ConnectorError::Config(m) => (WireErrorKind::Config, m.clone()),
         ConnectorError::Auth(m) => (WireErrorKind::Auth, m.clone()),
+        ConnectorError::NeedsReauth(m) => (WireErrorKind::NeedsReauth, m.clone()),
         ConnectorError::Contract(m) => (WireErrorKind::Contract, m.clone()),
         ConnectorError::Transient(m) => (WireErrorKind::Transient, m.clone()),
         ConnectorError::RateLimited(m) => (WireErrorKind::RateLimited, m.clone()),

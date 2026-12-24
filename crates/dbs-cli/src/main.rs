@@ -350,6 +350,22 @@ enum Command {
         #[arg(long = "passphrase-env")]
         passphrase_env: Option<String>,
     },
+    /// Exit non-zero when an enabled source has no success within --max-age.
+    #[command(name = "check-freshness")]
+    CheckFreshness {
+        /// Maximum age of the last success, e.g. 90m, 36h, 2d.
+        #[arg(long = "max-age", default_value = "36h")]
+        max_age: String,
+        /// POST an alert here when something is stale (default: [dbs] notify_url).
+        #[arg(long = "webhook-url")]
+        webhook_url: Option<String>,
+        /// GET this URL when everything is fresh (dead-man ping).
+        #[arg(long = "ping-url")]
+        ping_url: Option<String>,
+        /// Emit JSON.
+        #[arg(long = "json")]
+        json_out: bool,
+    },
     /// Run environment/dependency health checks.
     Doctor {
         /// Emit JSON.
@@ -514,9 +530,21 @@ pub(crate) struct ScheduleArgs {
     backend: Option<String>,
 }
 
+/// Runs the CLI on a thread with a roomy stack: `run`'s command match is
+/// large enough that Windows' 1 MiB main-thread stack overflows.
 fn main() {
+    let code = std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(run)
+        .ok()
+        .and_then(|h| h.join().ok())
+        .unwrap_or(1);
+    std::process::exit(code);
+}
+
+fn run() -> i32 {
     let cli = Cli::parse();
-    let code = match cli.command {
+    match cli.command {
         Command::Init { force } => cmd_init(&cli.config, force),
         Command::Backup {
             source,
@@ -661,6 +689,12 @@ fn main() {
             dry_run,
             json_out,
         } => cmd_import_db(&cli.config, &path, dry_run, json_out),
+        Command::CheckFreshness {
+            max_age,
+            webhook_url,
+            ping_url,
+            json_out,
+        } => cmd_check_freshness(&cli.config, &max_age, webhook_url, ping_url, json_out),
         Command::Doctor { json_out } => cmd_doctor(&cli.config, json_out),
         Command::UpdateYtdlp { dry_run } => cmd_update_ytdlp(dry_run),
         Command::Maintain {
@@ -697,8 +731,7 @@ fn main() {
         #[cfg(feature = "research")]
         Command::Research(sub) => research::run(sub, &cli.config),
         Command::Version => cmd_version(),
-    };
-    std::process::exit(code);
+    }
 }
 
 /// Mirrors the reference's `init` command: writes the config template

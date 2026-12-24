@@ -43,7 +43,7 @@ be confused by, say, Playwright's own startup chatter:
   success: {"ok": true, "account": "<name>", "children": [...],
             "complete": true|false, "missing": [...],
             "subreddits": [...], "stopped": null|"<why>"}
-  failure: {"ok": false, "kind": "config"|"auth"|"transient"|
+  failure: {"ok": false, "kind": "config"|"auth"|"needs_reauth"|"transient"|
             "rate_limited", "message": "..."}
 
 Exit code mirrors `ok`: 0 on success, 1 on failure.
@@ -188,7 +188,7 @@ def _require_login_cookie(context: Any) -> None:
     names = {c["name"] for c in context.cookies("https://www.reddit.com")}
     if _LOGIN_COOKIE not in names:
         _fail(
-            "auth",
+            "needs_reauth",
             "the captured Reddit session isn't signed in (no reddit_session "
             "cookie) -- re-run the 'Reddit login' capture, and make sure "
             "reddit.com shows you signed in BEFORE closing the window.",
@@ -205,7 +205,7 @@ def _verify_login(page: Any) -> str:
     name = (body.get("data") or {}).get("name")
     if not name:
         _fail(
-            "auth",
+            "needs_reauth",
             "the captured Reddit session is not logged in -- re-run the "
             "'Reddit login' capture. If you sign in with Google, finish "
             "the SSO redirect and make sure reddit.com shows you logged "

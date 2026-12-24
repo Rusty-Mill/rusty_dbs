@@ -220,6 +220,7 @@ fn redact_auth_token(err: ConnectorError) -> ConnectorError {
     match err {
         ConnectorError::Config(m) => ConnectorError::Config(scrub(m)),
         ConnectorError::Auth(m) => ConnectorError::Auth(scrub(m)),
+        ConnectorError::NeedsReauth(m) => ConnectorError::NeedsReauth(scrub(m)),
         ConnectorError::Contract(m) => ConnectorError::Contract(scrub(m)),
         ConnectorError::Transient(m) => ConnectorError::Transient(scrub(m)),
         ConnectorError::RateLimited(m) => ConnectorError::RateLimited(scrub(m)),

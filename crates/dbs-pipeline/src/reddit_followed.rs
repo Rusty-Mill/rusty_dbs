@@ -68,7 +68,7 @@ where
         skip: known.clone(),
     };
     let acquired = acquire(&request).map_err(|e| match e {
-        ConnectorError::Auth(m) => SourceError::Auth(m),
+        ConnectorError::Auth(m) | ConnectorError::NeedsReauth(m) => SourceError::Auth(m),
         other => SourceError::Http(other.to_string()),
     })?;
     let known: HashSet<String> = known.into_iter().collect();

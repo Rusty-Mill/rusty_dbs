@@ -15,6 +15,7 @@ yet, so everything so far is under Unreleased.
 - **`dbs schedule --install | --uninstall | --status`** installs a user systemd timer, cron entry or
   launchd agent running `backup --all --only-due` with absolute paths, `PATH`, the config dir's
   `.env` and `Persistent=true` (`--time HH:MM`, `--backend`). Plain `dbs schedule` still prints snippets.
+- **`dbs check-freshness [--max-age 36h]`**: exits 1 when an enabled source has no success within the max age (or never ran); optional `--webhook-url` (default `[dbs] notify_url`) alert and `--ping-url` success ping, for cron/systemd dead-man monitoring. It opens the database read-only (never creates, backs up or migrates it, and never modifies the main file), but SQLite may create `-wal`/`-shm` sidecars beside a WAL database, so the directory must be writable.
 
 ### Removed
 

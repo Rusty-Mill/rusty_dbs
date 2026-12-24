@@ -228,6 +228,9 @@ pub enum RunStatus {
     Failed,
     Skipped,
     Interrupted,
+    /// Finished, but too many items missed a required field (schema
+    /// drift, see [`crate::canary`]): the cursor was held back.
+    Suspect,
 }
 
 /// Outcome of one source backup. Plain data; no rendering, JSON-friendly
@@ -371,6 +374,10 @@ pub struct SourceStatus {
     pub run_count: u64,
     pub watermark: Option<Timestamp>,
     pub has_interrupted_runs: bool,
+    /// The last run failed because the captured login expired — fix with
+    /// `dbs capture <name>`.
+    #[serde(default)]
+    pub needs_reauth: bool,
     #[serde(default = "SourceStatus::default_schedule")]
     pub schedule: String,
     /// `None` means due right now.
