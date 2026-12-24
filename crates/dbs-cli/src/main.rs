@@ -366,6 +366,21 @@ enum Command {
         #[arg(long = "json")]
         json_out: bool,
     },
+    /// Markdown digest of what each source's last run added, edited and lost upstream.
+    Digest {
+        /// Only this source.
+        #[arg(long)]
+        source: Option<String>,
+        /// Write here instead of stdout.
+        #[arg(long = "out", short = 'o')]
+        out: Option<PathBuf>,
+        /// Max changed lines shown per edited item.
+        #[arg(long = "max-diff-lines", default_value_t = 20)]
+        max_diff_lines: usize,
+        /// Emit JSON.
+        #[arg(long = "json")]
+        json_out: bool,
+    },
     /// Run environment/dependency health checks.
     Doctor {
         /// Emit JSON.
@@ -695,6 +710,18 @@ fn run() -> i32 {
             ping_url,
             json_out,
         } => cmd_check_freshness(&cli.config, &max_age, webhook_url, ping_url, json_out),
+        Command::Digest {
+            source,
+            out,
+            max_diff_lines,
+            json_out,
+        } => cmd_digest(
+            &cli.config,
+            source.as_deref(),
+            out.as_deref(),
+            max_diff_lines,
+            json_out,
+        ),
         Command::Doctor { json_out } => cmd_doctor(&cli.config, json_out),
         Command::UpdateYtdlp { dry_run } => cmd_update_ytdlp(dry_run),
         Command::Maintain {

@@ -12,6 +12,7 @@ yet, so everything so far is under Unreleased.
 
 ### Added
 
+- **`dbs digest [--source NAME] [-o FILE] [--max-diff-lines 20] [--json]`** renders a Markdown change feed of each source's last run: added, edited (with line diffs), deleted-upstream and restored items. Counter-only churn is excluded (volatile fields never make a revision); deletions beyond `sweep_safety_fraction` of the source are withheld with a note. Read-only, no schema change.
 - **`dbs schedule --install | --uninstall | --status`** installs a user systemd timer, cron entry or
   launchd agent running `backup --all --only-due` with absolute paths, `PATH`, the config dir's
   `.env` and `Persistent=true` (`--time HH:MM`, `--backend`). Plain `dbs schedule` still prints snippets.

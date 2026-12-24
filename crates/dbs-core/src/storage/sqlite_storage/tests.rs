@@ -1262,3 +1262,44 @@ fn vacuum_into_writes_a_snapshot_and_refuses_an_existing_target() {
     assert!(err.to_string().contains("already exists"));
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn latest_run_changes_reports_edits_and_soft_deletes_of_the_last_run() {
+    let mut storage = open();
+    let src = storage.upsert_source("s", "t", "p", "{}", 1).unwrap();
+    let r1 = storage.begin_run(src.id, "p", "full", None).unwrap();
+    let (mut a, b) = (prepared("a", "h1"), prepared("b", "h1"));
+    a.raw_json = r#"{"body":"old"}"#.to_string();
+    storage
+        .upsert_items(src.id, r1, &[a.clone(), b.clone()], false, 0)
+        .unwrap();
+    storage
+        .finish_run(r1, "success", &BatchResult::default(), 2, None, None, &[])
+        .unwrap();
+
+    let r2 = storage.begin_run(src.id, "p", "full", None).unwrap();
+    a.content_hash = "h2".to_string();
+    a.raw_json = r#"{"body":"new"}"#.to_string();
+    let c = prepared("c", "h1");
+    let keep = std::collections::HashSet::from(["a".to_string(), "c".to_string()]);
+    storage.upsert_items(src.id, r2, &[a, c], false, 0).unwrap();
+    storage
+        .soft_delete_missing(src.id, &keep, r2, None)
+        .unwrap();
+    storage
+        .finish_run(r2, "success", &BatchResult::default(), 2, None, None, &[])
+        .unwrap();
+
+    let runs = storage.latest_run_changes(None).unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!((runs[0].run_id, runs[0].known_before), (r2, 2));
+    let d = crate::changefeed::build_digest(&runs[0], 0.9, 20);
+    assert_eq!(d.added.len(), 1);
+    assert_eq!(d.deleted_upstream.len(), 1);
+    assert_eq!(d.edited.len(), 1);
+    assert!(d.edited[0]
+        .diff
+        .iter()
+        .any(|l| l.starts_with("+") && l.contains("new")));
+    assert!(storage.latest_run_changes(Some("nope")).unwrap().is_empty());
+}
