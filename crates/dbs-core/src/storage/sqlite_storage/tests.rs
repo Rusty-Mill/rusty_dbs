@@ -1370,3 +1370,118 @@ fn latest_run_changes_reports_edits_and_soft_deletes_of_the_last_run() {
     storage.prune_revisions(src.id, 1).unwrap();
     assert_eq!(storage.latest_run_changes(None).unwrap()[0].known_before, 2);
 }
+
+#[test]
+fn media_retry_keeps_other_blobs_and_bumps_last_changed_at() {
+    let mut storage = open();
+    let source = storage.upsert_source("a", "t", "p", "{}", 1).unwrap();
+    let run_id = storage
+        .begin_run(source.id, "p", "incremental", None)
+        .unwrap();
+    let dir = std::env::temp_dir().join(format!("rusty_dbs_media_retry_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (a, b) = (dir.join("a.bin"), dir.join("b.bin"));
+    std::fs::write(&a, b"aaa").unwrap();
+    std::fs::write(&b, b"bbb").unwrap();
+    let item = |paths: &[&std::path::Path]| {
+        let mut it = prepared("e1", "h1");
+        it.media = paths
+            .iter()
+            .map(|p| {
+                serde_json::to_value(MediaRef {
+                    url: p.to_string_lossy().into_owned(),
+                    kind: "file".to_string(),
+                    filename: None,
+                    mime: None,
+                    data: None,
+                })
+                .unwrap()
+            })
+            .collect();
+        it
+    };
+    // Only `a` is downloadable first.
+    let missing = dir.join("missing.bin");
+    storage
+        .upsert_items(source.id, run_id, &[item(&[&a, &missing])], true, 0)
+        .unwrap();
+    storage
+        .conn
+        .execute(
+            "UPDATE items SET last_changed_at='2020-01-01T00:00:00Z'",
+            [],
+        )
+        .unwrap();
+    // Retry: `missing` is now `b` (new bytes) while `a` fails this time.
+    std::fs::remove_file(&a).unwrap();
+    storage
+        .upsert_items(source.id, run_id, &[item(&[&a, &b])], true, 0)
+        .unwrap();
+    let blobs: i64 = storage
+        .conn
+        .query_row(
+            "SELECT COUNT(*) FROM media WHERE data IS NOT NULL",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        blobs, 2,
+        "a's earlier bytes must survive a failed re-download"
+    );
+    let changed: String = storage
+        .conn
+        .query_row("SELECT last_changed_at FROM items", [], |r| r.get(0))
+        .unwrap();
+    assert!(
+        changed.as_str() > "2025",
+        "new media must bump last_changed_at: {changed}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn duplicate_media_urls_keep_archived_bytes_when_refresh_has_none() {
+    let mut storage = open();
+    let source = storage.upsert_source("a", "t", "p", "{}", 1).unwrap();
+    let run_id = storage
+        .begin_run(source.id, "p", "incremental", None)
+        .unwrap();
+    let dir = std::env::temp_dir().join(format!("rusty_dbs_media_dup_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (a, b) = (dir.join("a.bin"), dir.join("b.bin"));
+    std::fs::write(&a, b"aaa").unwrap();
+    std::fs::write(&b, b"bbb").unwrap();
+    let entry = |p: &std::path::Path| {
+        serde_json::to_value(MediaRef {
+            url: p.to_string_lossy().into_owned(),
+            kind: "file".to_string(),
+            filename: None,
+            mime: None,
+            data: None,
+        })
+        .unwrap()
+    };
+    let mut first = prepared("e1", "h1");
+    first.media = vec![entry(&a)];
+    storage
+        .upsert_items(source.id, run_id, &[first], true, 0)
+        .unwrap();
+    // `a` vanishes; it is listed twice, and `b` brings new bytes.
+    std::fs::remove_file(&a).unwrap();
+    let mut second = prepared("e1", "h1");
+    second.media = vec![entry(&a), entry(&a), entry(&b)];
+    storage
+        .upsert_items(source.id, run_id, &[second], true, 0)
+        .unwrap();
+    let blobs: i64 = storage
+        .conn
+        .query_row(
+            "SELECT COUNT(*) FROM media WHERE data IS NOT NULL",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(blobs, 2, "both a (retained) and b (new) must hold bytes");
+    std::fs::remove_dir_all(&dir).ok();
+}
