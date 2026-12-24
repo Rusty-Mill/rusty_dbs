@@ -48,6 +48,7 @@ mod books;
 mod export;
 mod inspect;
 mod ops;
+mod schedule_install;
 mod serve;
 mod sources;
 
@@ -56,6 +57,7 @@ use books::*;
 use export::*;
 use inspect::*;
 use ops::*;
+use schedule_install::*;
 use serve::*;
 use sources::*;
 
@@ -390,12 +392,8 @@ enum Command {
         #[arg(long = "json")]
         json_out: bool,
     },
-    /// Print a cron/systemd (or Task Scheduler) snippet for unattended runs.
-    Schedule {
-        /// cron preset: daily|hourly.
-        #[arg(long, default_value = "daily")]
-        interval: String,
-    },
+    /// Print a cron/systemd (or Task Scheduler) snippet, or install/remove/inspect a user timer.
+    Schedule(ScheduleArgs),
     /// Run the optional local web UI.
     Serve {
         /// Bind address.
@@ -507,6 +505,29 @@ enum ConnectorsCommand {
         #[arg(value_name = "TYPE")]
         type_: String,
     },
+}
+
+/// Arguments of `dbs schedule`.
+#[derive(clap::Args)]
+pub(crate) struct ScheduleArgs {
+    /// cron preset: daily|hourly.
+    #[arg(long, default_value = "daily")]
+    interval: String,
+    /// Install a user timer (systemd, cron or launchd) running `backup --all --only-due`.
+    #[arg(long, conflicts_with_all = ["uninstall", "status"])]
+    install: bool,
+    /// Remove the installed timer.
+    #[arg(long, conflicts_with = "status")]
+    uninstall: bool,
+    /// Show whether the timer is installed and when it next fires.
+    #[arg(long)]
+    status: bool,
+    /// Time of day (HH:MM, 24h) for --install; minute only when hourly. Default 03:00.
+    #[arg(long, requires = "install")]
+    time: Option<String>,
+    /// Backend: systemd|cron|launchd. Default: launchd on macOS, systemd if available, else cron.
+    #[arg(long)]
+    backend: Option<String>,
 }
 
 /// Runs the CLI on a thread with a roomy stack: `run`'s command match is
@@ -681,7 +702,7 @@ fn run() -> i32 {
             snapshot,
             json_out,
         } => cmd_maintain(&cli.config, vacuum, snapshot, json_out),
-        Command::Schedule { interval } => cmd_schedule(&cli.config, &interval),
+        Command::Schedule(args) => cmd_schedule_args(&cli.config, args),
         Command::Serve {
             host,
             port,
