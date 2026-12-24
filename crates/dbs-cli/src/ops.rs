@@ -299,6 +299,69 @@ pub(super) fn cmd_doctor(config_path: &Path, json_out: bool) -> i32 {
     }
 }
 
+/// `dbs check-freshness`: exit 1 when any enabled source is stale or has
+/// never succeeded (webhook alert if configured); otherwise exit 0 and
+/// fire the optional success ping. Exit 4 on a config/argument problem.
+pub(super) fn cmd_check_freshness(
+    config_path: &Path,
+    max_age: &str,
+    webhook_url: Option<String>,
+    ping_url: Option<String>,
+    json_out: bool,
+) -> i32 {
+    let Some(max_age) = dbs_core::timeutil::parse_age(max_age) else {
+        eprintln!("invalid --max-age {max_age:?} (use e.g. 90m, 36h, 2d)");
+        return CONFIG_ERROR_EXIT_CODE;
+    };
+    let cfg = match load_config(config_path) {
+        Ok(cfg) => cfg,
+        Err(e) => return report_config_error(&e),
+    };
+    let mut storage = match SqliteStorage::open(&cfg.database_location()) {
+        Ok(s) => s,
+        Err(e) => return report_config_error(&e),
+    };
+    if let Err(e) = storage.migrate() {
+        return report_config_error(&e);
+    }
+    let registry = build_registry(&cfg);
+    let runner = SubprocessRunner::new(&cfg);
+    let service = BackupService::new(&mut storage, &cfg, &registry, &runner);
+    let verdicts = service.check_freshness(max_age, jiff::Timestamp::now());
+    let bad: Vec<_> = verdicts.iter().filter(|v| v.is_bad()).cloned().collect();
+
+    if json_out {
+        match serde_json::to_string_pretty(&verdicts) {
+            Ok(s) => println!("{s}"),
+            Err(e) => {
+                eprintln!("failed to encode freshness as JSON: {e}");
+                return CONFIG_ERROR_EXIT_CODE;
+            }
+        }
+    } else {
+        for v in &verdicts {
+            println!("  {}", v.describe());
+        }
+    }
+    if !bad.is_empty() {
+        let url = webhook_url
+            .or_else(|| cfg.notify_url.clone())
+            .filter(|u| !u.is_empty());
+        if let Some(url) = url {
+            if !dbs_core::service::post_stale_alert(&url, &bad) {
+                eprintln!("warning: stale-source webhook failed");
+            }
+        }
+        return 1;
+    }
+    if let Some(url) = ping_url {
+        if !dbs_core::service::ping_url(&url) {
+            eprintln!("warning: success ping failed");
+        }
+    }
+    0
+}
+
 /// Finds a Python interpreter on `PATH` to run `pip` through — this
 /// binary has no `sys.executable` of its own (it isn't running inside
 /// a Python process), and yt-dlp is only ever invoked as a subprocess

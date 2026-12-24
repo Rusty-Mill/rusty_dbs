@@ -348,6 +348,22 @@ enum Command {
         #[arg(long = "passphrase-env")]
         passphrase_env: Option<String>,
     },
+    /// Exit non-zero when an enabled source has no success within --max-age.
+    #[command(name = "check-freshness")]
+    CheckFreshness {
+        /// Maximum age of the last success, e.g. 90m, 36h, 2d.
+        #[arg(long = "max-age", default_value = "36h")]
+        max_age: String,
+        /// POST an alert here when something is stale (default: [dbs] notify_url).
+        #[arg(long = "webhook-url")]
+        webhook_url: Option<String>,
+        /// GET this URL when everything is fresh (dead-man ping).
+        #[arg(long = "ping-url")]
+        ping_url: Option<String>,
+        /// Emit JSON.
+        #[arg(long = "json")]
+        json_out: bool,
+    },
     /// Run environment/dependency health checks.
     Doctor {
         /// Emit JSON.
@@ -640,6 +656,12 @@ fn main() {
             dry_run,
             json_out,
         } => cmd_import_db(&cli.config, &path, dry_run, json_out),
+        Command::CheckFreshness {
+            max_age,
+            webhook_url,
+            ping_url,
+            json_out,
+        } => cmd_check_freshness(&cli.config, &max_age, webhook_url, ping_url, json_out),
         Command::Doctor { json_out } => cmd_doctor(&cli.config, json_out),
         Command::UpdateYtdlp { dry_run } => cmd_update_ytdlp(dry_run),
         Command::Maintain {
