@@ -59,6 +59,7 @@ use crate::storage::{BatchResult, ExportQuery, ItemRow, PreparedItem, SourceReco
 use crate::timeutil::{iso_z, parse_iso};
 
 mod changes;
+mod duplicates;
 mod filter;
 mod health;
 mod rows;
@@ -66,6 +67,7 @@ mod rows;
 mod tests;
 mod write;
 
+pub use duplicates::{BackfillReport, DuplicateGroup, DuplicateItem};
 use filter::*;
 use rows::*;
 use write::*;

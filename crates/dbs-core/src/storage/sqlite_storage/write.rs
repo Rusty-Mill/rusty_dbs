@@ -15,6 +15,12 @@ pub(super) fn track_watermark(res: &mut BatchResult, updated_at: Option<&str>) {
     }
 }
 
+fn canonical_of(it: &PreparedItem) -> Option<String> {
+    it.url
+        .as_deref()
+        .and_then(crate::canonical_url::canonical_url)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn insert_item(
     tx: &rusqlite::Transaction<'_>,
@@ -35,8 +41,8 @@ pub(super) fn insert_item(
              source_id, external_id, item_kind, title, url, body, tags_json,
              item_created_at, item_updated_at, content_hash, raw_json, revision,
              first_seen_at, last_seen_at, last_changed_at, observed_run_id,
-             deleted, deleted_at)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,1,?12,?12,?12,?13,?14,?15)",
+             deleted, deleted_at, canonical_url)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,1,?12,?12,?12,?13,?14,?15,?16)",
         params![
             source_id,
             it.external_id,
@@ -53,6 +59,7 @@ pub(super) fn insert_item(
             run_id,
             deleted as i64,
             if deleted { Some(now) } else { None },
+            canonical_of(it),
         ],
     )
     .map_err(|e| storage_err("failed to insert item", e))?;
@@ -164,7 +171,8 @@ pub(super) fn write_full_update(
              item_created_at=?6, item_updated_at=?7, content_hash=?8, raw_json=?9,
              revision=?10, last_seen_at=?11, last_changed_at=?11, observed_run_id=?12,
              deleted=?13,
-             deleted_at=CASE WHEN ?13 THEN COALESCE(deleted_at, ?11) ELSE NULL END
+             deleted_at=CASE WHEN ?13 THEN COALESCE(deleted_at, ?11) ELSE NULL END,
+             canonical_url=?15
          WHERE id=?14",
         params![
             it.item_kind,
@@ -181,6 +189,7 @@ pub(super) fn write_full_update(
             run_id,
             deleted as i64,
             item_id,
+            canonical_of(it),
         ],
     )
     .map_err(|e| storage_err("failed to write item update", e))?;

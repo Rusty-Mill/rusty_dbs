@@ -467,7 +467,7 @@ mod tests {
             let before = std::fs::read(&old).unwrap();
             let mut live = live_db(&dir);
             let r = import_db(&mut live, &old, false).unwrap();
-            assert_eq!(r.source_schema_version, if v1 { 1 } else { 7 });
+            assert_eq!(r.source_schema_version, if v1 { 1 } else { 8 });
             assert_eq!(
                 (
                     r.sources_added,
