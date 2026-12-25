@@ -197,21 +197,23 @@ pub(super) fn cmd_export(
 /// Runs `[exports.*]` targets (all when `names` is empty), printing one line
 /// each. Returns 0, or 1 if any target failed: the others still ran.
 pub(super) fn run_export_targets(
-    config_path: &Path,
     service: &BackupService<'_>,
     cfg: &dbs_core::config::Config,
     names: &[String],
 ) -> i32 {
-    let cursor_path = config_path
-        .parent()
-        .unwrap_or_else(|| Path::new("."))
-        .join(dbs_core::export_cursor::CURSOR_FILENAME);
-    let outcomes = match dbs_core::export_targets::run_targets(service, cfg, &cursor_path, names) {
+    let outcomes = match dbs_core::export_targets::run_targets(service, cfg, names) {
         Ok(o) => o,
         Err(e) => return report_config_error(&e),
     };
     let mut code = 0;
     for o in &outcomes {
+        if let Some(w) = o.result.as_ref().ok().and_then(|r| r.extra.get("warning")) {
+            eprintln!(
+                "Export {}: warning: {}",
+                o.name,
+                w.as_str().unwrap_or_default()
+            );
+        }
         match &o.result {
             Ok(r) if r.path.is_none() => println!("Export {}: nothing new", o.name),
             Ok(r) => println!(
@@ -250,7 +252,7 @@ pub(super) fn cmd_export_targets(config_path: &Path, names: Vec<String>) -> i32 
     let registry = build_registry(&cfg);
     let runner = SubprocessRunner::new(&cfg);
     let service = BackupService::new(&mut storage, &cfg, &registry, &runner);
-    run_export_targets(config_path, &service, &cfg, &names)
+    run_export_targets(&service, &cfg, &names)
 }
 
 /// Mirrors the reference's `export-notes` command.

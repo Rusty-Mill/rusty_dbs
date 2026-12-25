@@ -53,18 +53,51 @@ fn seeded() -> SqliteStorage {
     storage
 }
 
-fn run(cfg: &Config, dir: &Path, only: &[&str]) -> Result<Vec<TargetOutcome>, DbsError> {
-    let mut storage = seeded();
+fn run(cfg: &Config, only: &[&str]) -> Result<Vec<TargetOutcome>, DbsError> {
+    run_on(&mut seeded(), cfg, only)
+}
+
+fn run_on(
+    storage: &mut SqliteStorage,
+    cfg: &Config,
+    only: &[&str],
+) -> Result<Vec<TargetOutcome>, DbsError> {
     let registry = ConnectorRegistry::from_resolved([]);
     let runner = UnimplementedRunner;
-    let service = BackupService::new(&mut storage, cfg, &registry, &runner);
+    let service = BackupService::new(storage, cfg, &registry, &runner);
     let only: Vec<String> = only.iter().map(|s| s.to_string()).collect();
-    run_targets(
-        &service,
-        cfg,
-        &dir.join(crate::export_cursor::CURSOR_FILENAME),
-        &only,
-    )
+    run_targets(&service, cfg, &only)
+}
+
+/// Upserts an item into the seeded source.
+fn add(storage: &mut SqliteStorage, id: &str, created: &str) {
+    let src = storage
+        .upsert_source("raindrop", "raindrop", "raindrop", "{}", 1)
+        .unwrap();
+    let run = storage.begin_run(src.id, "raindrop", "full", None).unwrap();
+    let item = PreparedItem {
+        external_id: id.into(),
+        item_kind: "bookmark".into(),
+        title: Some(id.into()),
+        url: None,
+        body: None,
+        tags: vec![],
+        item_created_at: Some(created.into()),
+        item_updated_at: Some(created.into()),
+        content_hash: id.into(),
+        raw_json: "{}".into(),
+        deleted: false,
+        media: vec![],
+    };
+    storage
+        .upsert_items(src.id, run, &[item], false, 0)
+        .unwrap();
+}
+
+/// The path a successful single-target run published, if any.
+fn published(mut out: Vec<TargetOutcome>) -> Option<PathBuf> {
+    assert_eq!(out.len(), 1);
+    out.remove(0).result.unwrap().path.map(PathBuf::from)
 }
 
 fn files(dir: &Path, prefix: &str) -> Vec<String> {
@@ -162,53 +195,111 @@ fn one_failing_target_does_not_skip_the_others() {
          [exports.c_notes]\nformat='notes'\nout='vault'\n",
     )
     .unwrap();
-    let out = run(&cfg, &dir, &[]).unwrap();
+    let out = run(&cfg, &[]).unwrap();
     let names: Vec<&str> = out.iter().map(|o| o.name.as_str()).collect();
     assert_eq!(names, ["a_ok", "b_broken", "c_notes"]);
     assert_eq!(out[0].result.as_ref().unwrap().item_count, 1);
     assert!(out[1].result.is_err());
     assert_eq!(out[2].result.as_ref().unwrap().item_count, 1);
-    assert!(dir.join("a.ndjson").exists());
-    assert!(dir.join("vault/First.md").exists());
+    assert_eq!(files(&dir, "a-").len(), 1);
+    let notes = PathBuf::from(out[2].result.as_ref().unwrap().path.clone().unwrap());
+    assert_eq!(files(&notes, ""), ["First.md"]);
+}
+
+fn cursors(dir: &Path) -> std::collections::BTreeMap<String, String> {
+    let text = read(&dir.join(crate::export_cursor::CURSOR_FILENAME));
+    serde_json::from_str(&text).unwrap()
+}
+
+const INC: &str = "[exports.inc]\nformat='ndjson'\nout='out/inc.ndjson'\nincremental=true\n";
+
+#[test]
+fn a_future_dated_cursor_warns_exports_everything_and_recovers() {
+    let dir = tmp("future");
+    let cfg = config(&dir, INC).unwrap();
+    published(run(&cfg, &[]).unwrap()).unwrap();
+    let path = dir.join(crate::export_cursor::CURSOR_FILENAME);
+    let key = cursors(&dir).into_keys().next().unwrap();
+    std::fs::write(&path, format!("{{\"{key}\":\"2999-01-01T00:00:00Z\"}}")).unwrap();
+    let out = run(&cfg, &[]).unwrap();
+    let result = out[0].result.as_ref().unwrap();
+    assert_eq!(result.item_count, 1);
+    assert!(result.extra["warning"].as_str().unwrap().contains("future"));
+    assert!(!cursors(&dir)[&key].starts_with("2999"));
 }
 
 #[test]
-fn incremental_target_keeps_its_own_cursor_and_writes_stamped_files() {
-    let dir = tmp("cursor");
+fn a_delta_with_nothing_new_writes_nothing() {
+    let dir = tmp("nothing");
     let cfg = config(
         &dir,
-        "[exports.inc]\nformat='ndjson'\nout='out/inc.ndjson'\nincremental=true\n\
-         [exports.other]\nformat='ndjson'\nout='out/other.ndjson'\nincremental=true\n",
+        &format!("{INC}[exports.v]\nformat='notes'\nout='vault'\n"),
     )
     .unwrap();
-    let cursors = dir.join(crate::export_cursor::CURSOR_FILENAME);
-    let first = run(&cfg, &dir, &["inc"]).unwrap();
-    assert_eq!(first[0].result.as_ref().unwrap().item_count, 1);
-    assert_eq!(
-        files(&dir.join("out"), "inc-").len(),
-        1,
-        "stamped, not inc.ndjson"
-    );
-    assert!(crate::export_cursor::load_cursor(&cursors, "target:inc")
-        .unwrap()
-        .is_some());
+    for o in run(&cfg, &[]).unwrap() {
+        assert!(o.result.unwrap().path.is_some());
+    }
+    // Move both cursors past the seeded row.
+    let path = dir.join(crate::export_cursor::CURSOR_FILENAME);
+    let now = crate::iso_z(jiff::Timestamp::now());
+    let map: std::collections::BTreeMap<_, _> = cursors(&dir)
+        .into_keys()
+        .map(|k| (k, now.clone()))
+        .collect();
+    std::fs::write(&path, serde_json::to_string(&map).unwrap()).unwrap();
+    let mut storage = SqliteStorage::open(":memory:").unwrap();
+    storage.migrate().unwrap();
+    for o in run_on(&mut storage, &cfg, &[]).unwrap() {
+        let r = o.result.unwrap();
+        assert_eq!((r.item_count, r.path), (0, None), "{}", o.name);
+    }
+    assert_eq!(files(&dir.join("out"), "").len(), 1);
+    assert_eq!(files(&dir.join("vault"), "").len(), 1, "no staging left");
+}
+
+#[test]
+fn late_arriving_old_items_reach_the_next_notes_run() {
+    let dir = tmp("late");
+    let cfg = config(&dir, "[exports.v]\nformat='notes'\nout='vault'\n").unwrap();
+    let mut storage = seeded();
+    let first = published(run_on(&mut storage, &cfg, &[]).unwrap()).unwrap();
+    add(&mut storage, "ancient", "2000-01-01T00:00:00Z");
+    let second = published(run_on(&mut storage, &cfg, &[]).unwrap()).unwrap();
+    assert_ne!(first, second);
     assert!(
-        crate::export_cursor::load_cursor(&cursors, "target:other")
-            .unwrap()
-            .is_none(),
-        "targets do not share a cursor"
+        second.join("ancient.md").exists(),
+        "{:?}",
+        files(&second, "")
     );
-    // A cursor in the future means nothing has changed since: an empty delta.
-    let future = crate::minus_secs(jiff::Timestamp::now(), -3600);
-    crate::export_cursor::save_cursor(&cursors, "target:inc", future).unwrap();
-    let again = run(&cfg, &dir, &["inc"]).unwrap();
-    assert_eq!(again[0].result.as_ref().unwrap().item_count, 0);
-    assert!(again[0].result.as_ref().unwrap().path.is_none());
-    assert_eq!(
-        files(&dir.join("out"), "inc-").len(),
-        1,
-        "nothing new: no empty file"
-    );
+}
+
+#[test]
+fn changing_the_selection_or_the_database_starts_over() {
+    let dir = tmp("selection");
+    let key = |toml: &str| {
+        let cfg = config(&dir, toml).unwrap();
+        cursor_key(&cfg, &cfg.exports[0])
+    };
+    let base = format!("{INC}sources=['a','b']\n");
+    assert_eq!(key(&base), key(&format!("{INC}sources=['b','a']\n")));
+    for changed in [
+        format!("{INC}sources=['a']\n"),
+        format!("{base}types=['x']\n"),
+        format!("{base}include_deleted=true\n"),
+        base.replace("inc.ndjson", "other.ndjson"),
+    ] {
+        assert_ne!(key(&base), key(&changed), "{changed}");
+    }
+    // Same target in two configs of one directory, and another database.
+    let cfg = config(&dir, &base).unwrap();
+    let other = dir.join("other.toml");
+    std::fs::copy(dir.join("dbs.toml"), &other).unwrap();
+    let other = load_config(&other).unwrap();
+    let mine = cursor_key(&cfg, &cfg.exports[0]);
+    assert_ne!(mine, cursor_key(&other, &other.exports[0]));
+    let mut moved = cfg.clone();
+    moved.database = "other.sqlite3".into();
+    assert_ne!(mine, cursor_key(&moved, &moved.exports[0]));
 }
 
 #[test]
@@ -219,12 +310,12 @@ fn only_filters_by_name_and_unknown_name_runs_nothing() {
         "[exports.a]\nformat='ndjson'\nout='a.ndjson'\n[exports.b]\nformat='ndjson'\nout='b.ndjson'\n",
     )
     .unwrap();
-    let out = run(&cfg, &dir, &["b"]).unwrap();
+    let out = run(&cfg, &["b"]).unwrap();
     assert_eq!(out.len(), 1);
-    assert!(dir.join("b.ndjson").exists() && !dir.join("a.ndjson").exists());
-    let err = run(&cfg, &dir, &["a", "nope"]).unwrap_err().to_string();
+    assert!(files(&dir, "b-").len() == 1 && files(&dir, "a-").is_empty());
+    let err = run(&cfg, &["a", "nope"]).unwrap_err().to_string();
     assert!(err.contains("nope"));
-    assert!(!dir.join("a.ndjson").exists(), "unknown name runs nothing");
+    assert!(files(&dir, "a-").is_empty(), "unknown name runs nothing");
 }
 
 #[test]
@@ -243,17 +334,24 @@ fn exports_that_is_not_a_table_is_an_error() {
 }
 
 #[test]
-fn same_stamp_deltas_get_distinct_files_and_never_replace() {
+fn same_stamp_publications_get_new_names_and_replace_nothing() {
     let dir = tmp("stamp");
     let now = jiff::Timestamp::now();
     let out = dir.join("inc.ndjson");
-    let first = TmpFile::write(&out, b"one").unwrap();
-    let second = TmpFile::write(&out, b"two").unwrap();
-    let a = publish_delta(&first, &out, now).unwrap();
-    let b = publish_delta(&second, &out, now).unwrap();
-    assert_ne!(a, b);
-    assert_eq!(std::fs::read_to_string(&a).unwrap(), "one");
-    assert_eq!(std::fs::read_to_string(&b).unwrap(), "two");
+    std::fs::write(stamped(&out, now, 0), "theirs").unwrap();
+    let file = publish_file(&TmpFile::write(&out, b"ours").unwrap(), &out, now).unwrap();
+    assert_eq!(file, stamped(&out, now, 1));
+    assert_eq!(read(&stamped(&out, now, 0)), "theirs");
+
+    // Even an empty directory in the way is left alone.
+    std::fs::create_dir(dir.join(stamp(now, 0))).unwrap();
+    let staging = TmpDir::create_in(&dir).unwrap();
+    std::fs::write(staging.path().join("n.md"), "ours").unwrap();
+    let published = publish_dir(staging, &dir, now).unwrap();
+    assert_eq!(published, dir.join(stamp(now, 1)));
+    assert!(files(&dir.join(stamp(now, 0)), "").is_empty());
+    assert_eq!(files(&published, ""), ["n.md"]);
+    assert!(files(&dir, ".partial").is_empty());
 }
 
 #[test]
@@ -267,25 +365,11 @@ fn a_delta_that_cannot_be_published_keeps_the_cursor() {
         &format!("[exports.inc]\nformat='ndjson'\nout='out/{name}.ndjson'\nincremental=true\n"),
     )
     .unwrap();
-    let cursors = dir.join(crate::export_cursor::CURSOR_FILENAME);
-    let old = "2000-01-01T00:00:00Z".parse().unwrap();
-    crate::export_cursor::save_cursor(&cursors, "target:inc", old).unwrap();
-    let err = run(&cfg, &dir, &[]).unwrap()[0]
-        .result
-        .as_ref()
-        .unwrap_err()
-        .to_string();
+    let out = run(&cfg, &[]).unwrap();
+    let err = out[0].result.as_ref().unwrap_err().to_string();
     assert!(err.contains("failed to publish"), "{err}");
     assert!(files(&dir.join("out"), "").is_empty());
-    assert_eq!(
-        crate::export_cursor::load_cursor(&cursors, "target:inc").unwrap(),
-        Some(old)
-    );
-}
-
-fn only_error(cfg: &Config, dir: &Path, name: &str) -> String {
-    let out = run(cfg, dir, &[name]).unwrap();
-    out[0].result.as_ref().unwrap_err().to_string()
+    assert!(!dir.join(crate::export_cursor::CURSOR_FILENAME).exists());
 }
 
 fn read(path: &Path) -> String {
@@ -293,234 +377,81 @@ fn read(path: &Path) -> String {
 }
 
 #[test]
-fn a_target_replaces_its_own_files_but_not_changed_or_unowned_ones() {
-    let dir = tmp("owned");
+fn every_run_adds_output_and_changes_no_existing_file() {
+    let dir = tmp("immutable");
+    std::fs::create_dir_all(dir.join("vault")).unwrap();
+    std::fs::create_dir_all(dir.join("wiki")).unwrap();
+    for (name, text) in [
+        ("j.json", "mine"),
+        ("vault/First.md", "my note"),
+        ("wiki/index.md", "my index"),
+    ] {
+        std::fs::write(dir.join(name), text).unwrap();
+    }
+    // `out` may even name a file dbs uses: only stamped siblings are made.
     let cfg = config(
         &dir,
-        "[exports.j]\nformat='json'\nout='j.json'\n\
+        "[exports.c]\nformat='json'\nout='dbs.toml'\n\
+         [exports.j]\nformat='json'\nout='j.json'\n\
          [exports.v]\nformat='notes'\nout='vault'\n\
          [exports.w]\nformat='wiki-dir'\nout='wiki'\n",
     )
     .unwrap();
-    let ok = |out: Vec<TargetOutcome>| {
-        for o in out {
-            assert!(o.result.is_ok(), "{o:?}");
+    let toml = read(&dir.join("dbs.toml"));
+    let mut seen = std::collections::BTreeSet::new();
+    for _ in 0..2 {
+        let mut storage = seeded();
+        for o in run_on(&mut storage, &cfg, &[]).unwrap() {
+            let path = o.result.unwrap().path.unwrap();
+            assert!(seen.insert(path.clone()), "reused {path}");
         }
-    };
-    ok(run(&cfg, &dir, &[]).unwrap());
-    ok(run(&cfg, &dir, &[]).unwrap());
-
-    // Edited since: refused, and no other file of the target changes.
-    let state = read(&dir.join("vault/.dbs_export_state.json"));
-    std::fs::remove_file(dir.join("vault/First.md")).unwrap();
-    std::fs::write(dir.join("vault/.dbs_export_state.json"), "{}").unwrap();
-    assert!(only_error(&cfg, &dir, "v").contains("nothing was written"));
-    assert!(!dir.join("vault/First.md").exists());
-    assert_ne!(read(&dir.join("vault/.dbs_export_state.json")), state);
-    std::fs::write(dir.join("j.json"), "mine").unwrap();
-    assert!(only_error(&cfg, &dir, "j").contains("nothing was written"));
-    assert_eq!(read(&dir.join("j.json")), "mine");
-
-    // A hand-written file under a generated name: no page is written either.
-    let pages = files(&dir.join("wiki"), "");
-    for p in &pages {
-        std::fs::remove_file(dir.join("wiki").join(p)).unwrap();
     }
-    std::fs::write(dir.join("wiki/index.md"), "handwritten").unwrap();
-    assert!(only_error(&cfg, &dir, "w").contains("index.md"));
-    assert_eq!(files(&dir.join("wiki"), ""), ["index.md"]);
-    assert_eq!(read(&dir.join("wiki/index.md")), "handwritten");
+    assert!(seen.iter().all(|p| Path::new(p).exists()));
+    assert_eq!(read(&dir.join("dbs.toml")), toml);
+    assert_eq!(read(&dir.join("j.json")), "mine");
+    assert_eq!(read(&dir.join("vault/First.md")), "my note");
+    assert_eq!(read(&dir.join("wiki/index.md")), "my index");
+    assert_eq!(files(&dir.join("wiki"), "").len(), 3);
 }
 
 #[test]
-fn generated_children_that_alias_other_files_are_refused() {
-    let dir = tmp("alias");
-    std::fs::write(dir.join(".env"), "SECRET=1").unwrap();
-    let cfg = config(&dir, "[exports.v]\nformat='notes'\nout='vault'\n").unwrap();
-    std::fs::create_dir_all(dir.join("vault")).unwrap();
-    let child = dir.join("vault/First.md");
-    std::os::unix::fs::symlink(dir.join(".env"), &child).unwrap();
-    assert!(only_error(&cfg, &dir, "v").contains("which dbs uses"));
-    std::fs::remove_file(&child).unwrap();
-    std::fs::hard_link(dir.join(".env"), &child).unwrap();
-    assert!(only_error(&cfg, &dir, "v").contains("which dbs uses"));
-    std::fs::remove_file(&child).unwrap();
-    std::os::unix::fs::symlink(dir.join("gone"), &child).unwrap();
-    assert!(only_error(&cfg, &dir, "v").contains("not written by this target"));
-    assert_eq!(read(&dir.join(".env")), "SECRET=1");
-    assert!(files(&dir.join("vault"), ".dbs").is_empty());
-}
-
-#[test]
-fn a_target_nested_in_another_cannot_replace_its_files() {
-    let dir = tmp("nested");
-    let cfg = config(
-        &dir,
-        "[exports.a]\nformat='notes'\nout='vault'\n\
-         [exports.b]\nformat='json'\nout='alias/First.md'\n",
-    )
-    .unwrap();
-    std::fs::create_dir_all(dir.join("vault")).unwrap();
-    std::os::unix::fs::symlink(dir.join("vault"), dir.join("alias")).unwrap();
-    let out = run(&cfg, &dir, &[]).unwrap();
-    assert!(out[0].result.is_ok(), "{out:?}");
-    let note = read(&dir.join("vault/First.md"));
-    let err = out[1].result.as_ref().unwrap_err().to_string();
-    assert!(err.contains("not written by this target"), "{err}");
-    assert_eq!(read(&dir.join("vault/First.md")), note);
-}
-
-#[test]
-fn concurrent_runs_neither_fail_nor_lose_files() {
+fn concurrent_runs_neither_fail_nor_lose_output() {
     let dir = tmp("concurrent");
     let cfg = config(
         &dir,
-        "[exports.inc]\nformat='ndjson'\nout='out/inc.ndjson'\nincremental=true\n\
-         [exports.snap]\nformat='json'\nout='out/snap.json'\n\
-         [exports.vault]\nformat='notes'\nout='vault'\n",
+        &format!(
+            "{INC}[exports.snap]\nformat='json'\nout='out/snap.json'\n\
+             [exports.w]\nformat='wiki-dir'\nout='wiki'\n"
+        ),
     )
     .unwrap();
-    for _ in 0..10 {
-        let _ = std::fs::remove_file(dir.join(crate::export_cursor::CURSOR_FILENAME));
-        // Removing `out` leaves stale records, which only allow creating.
-        let _ = std::fs::remove_dir_all(dir.join("out"));
-        std::thread::scope(|s| {
-            let runs: Vec<_> = (0..6)
-                .map(|_| s.spawn(|| run(&cfg, &dir, &[]).unwrap()))
-                .collect();
-            for r in runs {
-                for o in r.join().unwrap() {
-                    assert!(o.result.is_ok(), "{o:?}");
-                }
+    std::thread::scope(|s| {
+        let runs: Vec<_> = (0..6)
+            .map(|_| s.spawn(|| run(&cfg, &[]).unwrap()))
+            .collect();
+        for r in runs {
+            for o in r.join().unwrap() {
+                assert!(o.result.is_ok(), "{o:?}");
             }
-        });
-        let deltas = files(&dir.join("out"), "inc-");
-        assert_eq!(deltas.len(), 6, "one file per run: {deltas:?}");
-        assert!(files(&dir.join("out"), "")
-            .iter()
-            .all(|f| !f.ends_with(".tmp")));
-    }
+        }
+    });
+    assert_eq!(files(&dir.join("out"), "inc-").len(), 6);
+    assert_eq!(files(&dir.join("out"), "snap-").len(), 6);
+    assert_eq!(files(&dir.join("out"), "").len(), 12, "no temp files");
+    assert_eq!(files(&dir.join("wiki"), "").len(), 6);
 }
 
 #[test]
-fn failed_incremental_export_leaves_no_file_and_no_cursor() {
+fn failed_exports_leave_nothing_behind_and_no_cursor() {
     let dir = tmp("failed");
     let cfg = config(
         &dir,
-        "[exports.w]\nformat='wiki'\nout='out/w.zip'\nincremental=true\nwiki_grouping='nope'\n",
+        "[exports.w]\nformat='wiki'\nout='out/w.zip'\nincremental=true\nwiki_grouping='nope'\n\
+         [exports.d]\nformat='wiki-dir'\nout='wiki'\nwiki_grouping='nope'\n",
     )
     .unwrap();
-    assert!(run(&cfg, &dir, &[]).unwrap()[0].result.is_err());
+    assert!(run(&cfg, &[]).unwrap().iter().all(|o| o.result.is_err()));
     assert!(files(&dir.join("out"), "").is_empty());
-    let cursors = dir.join(crate::export_cursor::CURSOR_FILENAME);
-    assert!(crate::export_cursor::load_cursor(&cursors, "target:w")
-        .unwrap()
-        .is_none());
-}
-
-#[test]
-fn out_naming_a_file_dbs_uses_is_rejected_and_left_unchanged() {
-    let dir = tmp("protected");
-    let kept = [
-        "dbs.toml",
-        "db.sqlite3",
-        "db.sqlite3-wal",
-        ".env",
-        "export-cursors.json",
-        "export-owned.json",
-        "export-cursors.json.lock",
-    ];
-    let mut outs: Vec<&str> = kept.to_vec();
-    outs.extend(["DBS.TOML", "missing/../dbs.toml"]);
-    #[cfg(unix)]
-    outs.extend(["symlink", "hardlink"]);
-    config(&dir, "").unwrap();
-    for name in &kept[1..] {
-        // The lock is a SQLite database: empty is a valid one.
-        let text = if name.ends_with(".lock") { "" } else { "{}" };
-        std::fs::write(dir.join(name), text).unwrap();
-    }
-    #[cfg(unix)]
-    {
-        std::os::unix::fs::symlink(dir.join(".env"), dir.join("symlink")).unwrap();
-        std::fs::hard_link(dir.join("db.sqlite3"), dir.join("hardlink")).unwrap();
-    }
-    let before: Vec<Vec<u8>> = kept
-        .iter()
-        .map(|n| std::fs::read(dir.join(n)).unwrap())
-        .collect();
-    // One config per spelling: together they would be rejected as duplicates.
-    let mut cases: Vec<(&str, &str)> = outs.iter().map(|out| ("json", *out)).collect();
-    cases.push(("notes", "dbs.toml"));
-    for (format, out) in cases {
-        let cfg = config(
-            &dir,
-            &format!(
-                "[exports.t]\nformat='{format}'\nout='{out}'\n\
-                 [exports.zz_ok]\nformat='ndjson'\nout='ok.ndjson'\n"
-            ),
-        )
-        .unwrap();
-        // `config` rewrote dbs.toml; it must survive the run as written.
-        let written = std::fs::read(dir.join("dbs.toml")).unwrap();
-        let results = run(&cfg, &dir, &[]).unwrap();
-        let err = results[0].result.as_ref().unwrap_err().to_string();
-        assert!(err.contains("which dbs uses"), "{out}: {err}");
-        assert!(results[1].result.is_ok(), "{out}");
-        assert_eq!(std::fs::read(dir.join("dbs.toml")).unwrap(), written);
-    }
-    for (name, bytes) in kept.iter().zip(before).skip(1) {
-        let now = std::fs::read(dir.join(name)).unwrap();
-        if *name == "export-owned.json" {
-            // Updated by `zz_ok`, never replaced by the refused export.
-            let now = String::from_utf8_lossy(&now).into_owned();
-            assert!(now.contains("ok.ndjson"), "{now}");
-        } else {
-            assert_eq!(now, bytes, "{name}");
-        }
-    }
-}
-
-#[test]
-fn targets_sharing_an_out_run_nothing() {
-    let dir = tmp("shared");
-    std::fs::create_dir_all(dir.join("real")).unwrap();
-    std::fs::write(dir.join("linked.json"), "kept").unwrap();
-    #[allow(unused_mut)]
-    let mut pairs = vec![
-        ("a.json", "a.json"),
-        ("a.json", "A.JSON"),
-        ("new/a.json", "new/x/../a.json"),
-        ("new/a.json", "NEW/a.json"),
-    ];
-    #[cfg(unix)]
-    {
-        std::os::unix::fs::symlink(dir.join("real"), dir.join("alias")).unwrap();
-        std::os::unix::fs::symlink(dir.join("linked.json"), dir.join("link.json")).unwrap();
-        std::fs::hard_link(dir.join("linked.json"), dir.join("hard.json")).unwrap();
-        pairs.extend([
-            ("real/new.json", "alias/new.json"),
-            ("linked.json", "link.json"),
-            ("linked.json", "hard.json"),
-        ]);
-    }
-    for (a, b) in pairs {
-        let cfg = config(
-            &dir,
-            &format!(
-                "[exports.a_first]\nformat='ndjson'\nout='first.ndjson'\n\
-                 [exports.b]\nformat='json'\nout='{a}'\n[exports.c]\nformat='json'\nout='{b}'\n"
-            ),
-        )
-        .unwrap();
-        for only in [&[][..], &["a_first"][..]] {
-            let err = run(&cfg, &dir, only).unwrap_err().to_string();
-            assert!(err.contains("same out"), "{a} {b}: {err}");
-        }
-        assert!(!dir.join("first.ndjson").exists() && !dir.join("new").exists());
-        assert_eq!(
-            std::fs::read_to_string(dir.join("linked.json")).unwrap(),
-            "kept"
-        );
-    }
+    assert!(files(&dir.join("wiki"), "").is_empty());
+    assert!(!dir.join(crate::export_cursor::CURSOR_FILENAME).exists());
 }

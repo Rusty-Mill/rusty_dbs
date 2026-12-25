@@ -217,7 +217,7 @@ pub struct Config {
 
 impl Config {
     /// Resolves a configured path: `~` expanded, relative to the config's directory.
-    pub fn resolve_path(&self, value: &str) -> PathBuf {
+    pub(crate) fn resolve_path(&self, value: &str) -> PathBuf {
         self.resolve(value)
     }
 

@@ -135,38 +135,41 @@ No scheduler: the OS timer that runs the backup runs these too.
 
 ```toml
 [exports.vault]
-format = "notes"              # a directory of Markdown notes, incremental on its own state file
+format = "notes"              # Markdown notes for what changed, in a new ~/vault/dbs/<stamp>/
 out = "~/vault/dbs"           # relative paths resolve against the config's directory
-sources = ["raindrop"]        # optional filters: sources, types, include_deleted
+sources = ["raindrop"]        # optional filters: sources, types
 
 [exports.changes]
 format = "ndjson"             # any `dbs export` format, or `notes` / `wiki-dir`
-out = "exports/changes.ndjson"
-incremental = true            # only rows changed since this target's last run, to a new
-                              # exports/changes-<UTC stamp>.ndjson each time
+out = "exports/changes.ndjson"  # writes exports/changes-<stamp>.ndjson
+incremental = true            # only rows changed since this target's last run
 ```
 
-Also: `no_raw`, `wiki_grouping`, `passphrase_env` (encrypt; file formats). Each incremental
-target keeps its own cursor (`target:NAME` in `export-cursors.json`); a run with nothing new
-writes no file. A delta appears under its final name only once complete and never replaces a
-file; if publishing or syncing it fails, the cursor stays and the rows are sent again. A failing
-target is reported and skipped without stopping the others or the snapshot, and the command
-exits 1. Two targets may not resolve to the same `out`; if any do, no target runs.
-Unknown keys, formats and names are config errors, as are options a directory format does not
-use (`include_deleted`, `no_raw`, and for `notes` also `wiki_grouping`).
+Also: `include_deleted`, `no_raw`, `wiki_grouping`, `passphrase_env` (encrypt; file formats).
 
-A target only replaces files it wrote itself and that are unchanged since (hashes in
-`export-owned.json` beside the config). If any file it would write is someone else's, was edited,
-is a symlink, or is the database (or its sidecar files), the config, `.env` or one of the export
-state files, the target fails and writes none of its files. So a note you edit stops that target
-until you move or delete the note; the same applies to files already in `out` from `dbs
-export-notes` or an earlier config, and after renaming a target. Deleted files are written again.
+**A target never replaces or deletes a file.** Every run publishes new output under a UTC
+timestamp: `out`'s name with the stamp added for file formats, a new subdirectory of `out` for
+`notes` and `wiki-dir`. Files already there (yours, or from earlier runs) are not touched, so you
+can edit them freely, and you prune old output yourself. Output appears under its final name only
+once complete; a crash can leave a hidden `.partial-*` directory, a `*.tmp` file or an empty
+stamped directory behind.
 
-Export targets are Unix only (progress is recorded only after a directory sync, and links must be
-detectable); on Windows they fail with an error. Writers of the export state wait for each other
-through `export-cursors.json.lock`, and a cursor never moves backwards. To force a full
-re-export, delete the target's entry from `export-cursors.json` (or `out`'s
-`.dbs_export_state.json` for `notes`).
+`notes` and `incremental = true` targets write only what changed since their last run (the first
+run: everything), and nothing when nothing changed; deleted items are included, flagged. The
+cursor is kept in `export-cursors.json` per config, database, target name and definition (format,
+`out`, filters and other output options), so changing any of them, such as adding a source,
+starts over with a full export. A cursor dated in the future (the clock moved back) is ignored
+with a warning and replaced. Changes are found by when the database recorded them, so an old item
+that a backup saves late is still included. Not covered, because it would need a schema change:
+rows added by `dbs import-db` keep their original change times, and rows written while the clock
+was set back can be older than the cursor. To force a full re-export, delete the target's
+`target:NAME:...` entry from `export-cursors.json`.
+
+A failing target is reported and skipped without stopping the others or the snapshot, and the
+command exits 1. Unknown keys, formats and names are config errors, as are options a directory
+format does not use (`include_deleted`, `no_raw`, and for `notes` also `wiki_grouping`). Export
+targets are Unix only (progress is recorded only after a directory sync); on Windows they fail
+with an error. File formats need a filesystem with hard links, else the target fails.
 
 ## Disaster recovery
 

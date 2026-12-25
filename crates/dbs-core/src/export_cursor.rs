@@ -3,8 +3,8 @@
 //! a file next to the config, so no DB migration is needed.
 //!
 //! Writers are serialized across processes by an exclusive SQLite
-//! transaction on `export-cursors.json.lock` ([`lock`]), and a cursor only
-//! ever moves forward.
+//! transaction on `export-cursors.json.lock`, and a cursor only moves
+//! forward, except to replace a future-dated (therefore wrong) one.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -12,7 +12,6 @@ use std::time::Duration;
 
 use jiff::Timestamp;
 use rusqlite::Connection;
-use serde::{de::DeserializeOwned, Serialize};
 
 use crate::errors::DbsError;
 use crate::timeutil::{iso_z, parse_iso};
@@ -28,7 +27,7 @@ pub const CURSOR_OVERLAP_SECS: i64 = 300;
 /// How long a writer waits for another one before giving up.
 const LOCK_WAIT: Duration = Duration::from_secs(600);
 
-pub(crate) fn lock_path(cursor_path: &Path) -> PathBuf {
+fn lock_path(cursor_path: &Path) -> PathBuf {
     let mut p = cursor_path.as_os_str().to_os_string();
     p.push(".lock");
     p.into()
@@ -36,7 +35,7 @@ pub(crate) fn lock_path(cursor_path: &Path) -> PathBuf {
 
 /// The export state lock for the config owning `cursor_path`, held until the
 /// returned connection is dropped (or the process dies). Not reentrant.
-pub(crate) fn lock(cursor_path: &Path) -> Result<Connection, DbsError> {
+fn lock(cursor_path: &Path) -> Result<Connection, DbsError> {
     let path = lock_path(cursor_path);
     let take = || -> rusqlite::Result<Connection> {
         let conn = Connection::open(&path)?;
@@ -47,36 +46,42 @@ pub(crate) fn lock(cursor_path: &Path) -> Result<Connection, DbsError> {
     take().map_err(|e| DbsError::Storage(format!("failed to lock {}: {e}", path.display())))
 }
 
-/// Reads a JSON map state file; a missing file is an empty map.
-pub(crate) fn load_map<V: DeserializeOwned>(path: &Path) -> Result<BTreeMap<String, V>, DbsError> {
+fn load_map(path: &Path) -> Result<BTreeMap<String, String>, DbsError> {
     match std::fs::read_to_string(path) {
         Ok(text) => serde_json::from_str(&text)
-            .map_err(|e| DbsError::Config(format!("corrupt state file {}: {e}", path.display()))),
+            .map_err(|e| DbsError::Config(format!("corrupt cursor file {}: {e}", path.display()))),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
         Err(e) => Err(DbsError::Storage(format!(
-            "failed to read state file {}: {e}",
+            "failed to read cursor file {}: {e}",
             path.display()
         ))),
     }
-}
-
-/// Atomically replaces a JSON map state file. Hold [`lock`] around the
-/// load and this store.
-pub(crate) fn store_map<V: Serialize>(
-    path: &Path,
-    map: &BTreeMap<String, V>,
-) -> Result<(), DbsError> {
-    let text = serde_json::to_string_pretty(map)
-        .map_err(|e| DbsError::Storage(format!("failed to encode {}: {e}", path.display())))?;
-    TmpFile::write(path, text.as_bytes())
-        .and_then(|tmp| tmp.persist(path))
-        .map_err(|e| DbsError::Storage(format!("failed to write {}: {e}", path.display())))
 }
 
 /// The saved cursor for `target`, or `None` before its first export.
 pub fn load_cursor(path: &Path, target: &str) -> Result<Option<Timestamp>, DbsError> {
     let map: BTreeMap<String, String> = load_map(path)?;
     Ok(parse_iso(map.get(target).map(String::as_str)))
+}
+
+/// [`load_cursor`] for an export run at `now`. A future-dated cursor (the
+/// clock moved back, or the file was edited) would select nothing until the
+/// clock passed it, so it is ignored, with a warning to show the user.
+pub(crate) fn load_checked(
+    path: &Path,
+    target: &str,
+    now: Timestamp,
+) -> Result<(Option<Timestamp>, Option<String>), DbsError> {
+    Ok(match load_cursor(path, target)? {
+        Some(saved) if saved > now => (
+            None,
+            Some(format!(
+                "export cursor {} is in the future (check the clock); exporting everything",
+                iso_z(saved)
+            )),
+        ),
+        saved => (saved, None),
+    })
 }
 
 /// Records `at` as `target`'s cursor, keeping other targets' cursors and a
@@ -96,11 +101,16 @@ fn save_with(
     let _lock = lock(path)?;
     let mut map: BTreeMap<String, String> = load_map(path)?;
     loaded();
-    if parse_iso(map.get(target).map(String::as_str)).is_some_and(|saved| saved >= at) {
+    let now = Timestamp::now();
+    if parse_iso(map.get(target).map(String::as_str)).is_some_and(|s| s >= at && s <= now) {
         return Ok(());
     }
     map.insert(target.to_string(), iso_z(at));
-    store_map(path, &map)
+    let text = serde_json::to_string_pretty(&map)
+        .map_err(|e| DbsError::Storage(format!("failed to encode cursors: {e}")))?;
+    TmpFile::write(path, text.as_bytes())
+        .and_then(|tmp| tmp.persist(path))
+        .map_err(|e| DbsError::Storage(format!("failed to write {}: {e}", path.display())))
 }
 
 #[cfg(test)]
@@ -158,6 +168,19 @@ mod tests {
             release.wait();
             assert!(early.is_err(), "second writer got in while the first held");
         });
+    }
+
+    #[test]
+    fn a_future_dated_cursor_warns_and_is_replaced() {
+        let p = fresh("future");
+        let (now, future) = (Timestamp::now(), at("2999-01-01T00:00:00Z"));
+        save_cursor(&p, "a", future).unwrap();
+        let (since, warning) = load_checked(&p, "a", now).unwrap();
+        assert_eq!(since, None);
+        assert!(warning.unwrap().contains("in the future"));
+        save_cursor(&p, "a", now).unwrap();
+        assert_eq!(load_checked(&p, "a", now).unwrap().1, None);
+        assert!(load_cursor(&p, "a").unwrap().unwrap() < future);
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! Temp files for write-then-publish.
+//! Temp files and directories for write-then-publish.
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
@@ -36,7 +36,8 @@ impl TmpFile {
         Ok(tmp)
     }
 
-    pub(crate) fn path(&self) -> &Path {
+    #[cfg(test)]
+    fn path(&self) -> &Path {
         &self.0
     }
 
@@ -63,16 +64,62 @@ impl Drop for TmpFile {
     }
 }
 
-/// Makes a new name in `path`'s directory durable. A no-op off Unix, where
-/// callers that depend on it must not run.
-pub(crate) fn sync_parent(path: &Path) -> io::Result<()> {
-    #[cfg(unix)]
-    if let Some(dir) = path.parent() {
-        File::open(dir)?.sync_all()?;
+/// A new hidden directory this value created, removed with its contents on
+/// drop unless renamed away by [`TmpDir::persist`].
+#[derive(Debug)]
+pub(crate) struct TmpDir(PathBuf);
+
+impl TmpDir {
+    pub(crate) fn create_in(parent: &Path) -> io::Result<Self> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        loop {
+            let n = NEXT.fetch_add(1, Ordering::Relaxed);
+            let path = parent.join(format!(".partial-{}-{n}", std::process::id()));
+            match std::fs::create_dir(&path) {
+                Ok(()) => return Ok(Self(path)),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(e),
+            }
+        }
     }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.0
+    }
+
+    /// Renames to `dest`, which on Unix may only be an empty directory.
+    pub(crate) fn persist(mut self, dest: &Path) -> io::Result<()> {
+        std::fs::rename(&self.0, dest)?;
+        self.0 = PathBuf::new();
+        Ok(())
+    }
+}
+
+impl Drop for TmpDir {
+    fn drop(&mut self) {
+        if !self.0.as_os_str().is_empty() {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+}
+
+/// Makes the names in `dir` durable. A no-op off Unix, where callers that
+/// depend on it must not run.
+pub(crate) fn sync_dir(dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    File::open(dir)?.sync_all()?;
     #[cfg(not(unix))]
-    let _ = path;
+    let _ = dir;
     Ok(())
+}
+
+/// [`sync_dir`] of the directory holding `path` (`.` for a bare file name).
+pub(crate) fn sync_parent(path: &Path) -> io::Result<()> {
+    match path.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => sync_dir(dir),
+        Some(_) => sync_dir(Path::new(".")),
+        None => Ok(()),
+    }
 }
 
 #[cfg(test)]

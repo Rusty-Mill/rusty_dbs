@@ -12,6 +12,16 @@ const TARGETS: &str = "[exports.a_ok]\nformat = \"ndjson\"\nout = \"a.ndjson\"\n
     [exports.b_broken]\nformat = \"json\"\nout = \"file/x.json\"\n\
     [exports.c_notes]\nformat = \"notes\"\nout = \"vault\"\n";
 
+/// Names in `dir` starting with `prefix` (none if `dir` is missing).
+fn names(dir: &Path, prefix: &str) -> Vec<String> {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with(prefix))
+        .collect()
+}
+
 fn setup(label: &str) -> (PathBuf, PathBuf) {
     let dir = std::env::temp_dir().join(format!("dbs-cli-targets-{label}-{}", std::process::id()));
     std::fs::remove_dir_all(&dir).ok();
@@ -71,12 +81,10 @@ fn backup_all_runs_targets_and_snapshot_even_when_one_target_fails() {
     assert_eq!(out.status.code(), Some(1), "{out:?}");
     let stderr = String::from_utf8(out.stderr).unwrap();
     assert!(stderr.contains("Export b_broken failed"), "{stderr}");
+    assert_eq!(names(&dir, "a-").len(), 1, "target before the failure ran");
+    let runs = names(&dir.join("vault"), "");
     assert!(
-        dir.join("a.ndjson").exists(),
-        "target before the failure ran"
-    );
-    assert!(
-        dir.join("vault/t.md").exists(),
+        dir.join("vault").join(&runs[0]).join("t.md").exists(),
         "target after the failure ran"
     );
     let snaps = dbs_core::snapshot::list_snapshots(&dir.join("snaps")).unwrap();
@@ -92,9 +100,24 @@ fn export_targets_runs_all_or_named_and_rejects_unknown_names() {
     assert!(String::from_utf8(out.stdout)
         .unwrap()
         .contains("Export a_ok: 1 item(s)"));
-    assert!(dir.join("a.ndjson").exists() && !dir.join("vault").exists());
+    assert!(names(&dir, "a-").len() == 1 && !dir.join("vault").exists());
 
     let out = dbs(&dir, &config, &["export-targets", "nope"]);
     assert_eq!(out.status.code(), Some(4), "{out:?}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// The default is a relative `--config dbs.toml`, whose parent is empty.
+#[test]
+fn targets_work_with_the_default_relative_config_path() {
+    let (dir, _) = setup("relative");
+    let relative = Path::new("dbs.toml");
+    for _ in 0..2 {
+        let out = dbs(&dir, relative, &["export-targets", "a_ok", "c_notes"]);
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+    }
+    assert_eq!(names(&dir, "a-").len(), 2);
+    assert_eq!(names(&dir.join("vault"), "").len(), 2);
+    assert!(dir.join("export-cursors.json").exists());
     std::fs::remove_dir_all(&dir).ok();
 }

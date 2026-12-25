@@ -258,7 +258,7 @@ fn after_backup(
     let exports = if cfg.exports.is_empty() {
         0
     } else {
-        run_export_targets(config_path, service, cfg, &[])
+        run_export_targets(service, cfg, &[])
     };
     let snapshot = snapshot_after_backup(config_path, service, cfg);
     if exports != 0 {
