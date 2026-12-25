@@ -43,17 +43,14 @@ pub fn save_cursor(path: &Path, target: &str, at: Timestamp) -> Result<(), DbsEr
     // Unique temp name so concurrent writers never share an inode. The
     // read-modify-write itself is not locked (MSRV predates `File::lock`):
     // run one incremental export at a time per config.
-    let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
+    let tmp = crate::tmp_file::TmpFile::beside(path);
     let write = || -> std::io::Result<()> {
-        let mut f = std::fs::File::create(&tmp)?;
+        let mut f = std::fs::File::create(&tmp.0)?;
         std::io::Write::write_all(&mut f, text.as_bytes())?;
         f.sync_all()?;
-        std::fs::rename(&tmp, path)
+        std::fs::rename(&tmp.0, path)
     };
-    write().map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        DbsError::Storage(format!("failed to write {}: {e}", path.display()))
-    })
+    write().map_err(|e| DbsError::Storage(format!("failed to write {}: {e}", path.display())))
 }
 
 #[cfg(test)]

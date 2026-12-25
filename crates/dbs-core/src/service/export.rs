@@ -12,6 +12,7 @@ use crate::export_profile::{resolve_export_profile, ExportProfile};
 use crate::storage::migrations::SCHEMA_VERSION;
 use crate::storage::{ExportQuery, ItemRow};
 use crate::timeutil::iso_z;
+use crate::tmp_file::TmpFile;
 
 /// An in-memory [`ExportSource`] populated eagerly from [`Storage`] by
 /// [`BackupService::build_export_source`].
@@ -43,7 +44,7 @@ impl ExportSource for InMemoryExportSource {
 
 impl<'a> BackupService<'a> {
     /// Runs `query` through `format`'s [`Exporter`](crate::export::Exporter)
-    /// and atomically writes the result to `path` (write to a sibling
+    /// and atomically writes the result to `path` (write to a unique sibling
     /// `.tmp` file, then rename — a crash mid-export never leaves a
     /// half-written file at `path`). With `encrypt_passphrase: Some(_)`,
     /// the exporter writes through an [`EncryptingWriter`] instead of
@@ -78,12 +79,11 @@ impl<'a> BackupService<'a> {
                 })?;
             }
         }
-        let mut tmp_name = path.file_name().unwrap_or_default().to_os_string();
-        tmp_name.push(".tmp");
-        let tmp_path = path.with_file_name(tmp_name);
+        let tmp = TmpFile::beside(path);
+        let tmp_path = &tmp.0;
 
         let mut result = {
-            let file = std::fs::File::create(&tmp_path).map_err(|e| {
+            let file = std::fs::File::create(tmp_path).map_err(|e| {
                 DbsError::Storage(format!("failed to create export temp file: {e}"))
             })?;
             match encrypt_passphrase {
@@ -112,7 +112,7 @@ impl<'a> BackupService<'a> {
                 }
             }
         };
-        std::fs::rename(&tmp_path, path)
+        std::fs::rename(tmp_path, path)
             .map_err(|e| DbsError::Storage(format!("failed to finalize export file: {e}")))?;
         result.path = Some(path.display().to_string());
         Ok(result)

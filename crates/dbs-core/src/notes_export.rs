@@ -58,6 +58,7 @@ use crate::export::ExportResult;
 use crate::service::BackupService;
 use crate::storage::ExportQuery;
 use crate::timeutil::{iso_z, parse_iso};
+use crate::tmp_file::TmpFile;
 
 pub const STATE_FILENAME: &str = ".dbs_export_state.json";
 
@@ -118,14 +119,14 @@ fn load_state(out_dir: &Path) -> Map<String, Value> {
 
 fn save_state(out_dir: &Path, state: &Map<String, Value>) -> Result<(), DbsError> {
     let path = out_dir.join(STATE_FILENAME);
-    let tmp = out_dir.join(format!("{STATE_FILENAME}.tmp"));
+    let tmp = TmpFile::beside(&path);
     // `serde_json::Map` is `BTreeMap`-backed by default (no
     // `preserve_order` feature), so `to_string_pretty` already emits
     // sorted keys — matches the reference's `sort_keys=True`.
     let text = serde_json::to_string_pretty(state)
         .map_err(|e| DbsError::Storage(format!("failed to encode export state: {e}")))?;
-    std::fs::write(&tmp, text).map_err(io_err)?;
-    std::fs::rename(&tmp, &path).map_err(io_err)?;
+    std::fs::write(&tmp.0, text).map_err(io_err)?;
+    std::fs::rename(&tmp.0, &path).map_err(io_err)?;
     Ok(())
 }
 
@@ -165,11 +166,9 @@ fn resolve_filename(
 }
 
 fn write_atomically(dest: &Path, bytes: &[u8]) -> Result<(), DbsError> {
-    let mut tmp_name = dest.file_name().unwrap_or_default().to_os_string();
-    tmp_name.push(".tmp");
-    let tmp = dest.with_file_name(tmp_name);
-    std::fs::write(&tmp, bytes).map_err(io_err)?;
-    std::fs::rename(&tmp, dest).map_err(io_err)?;
+    let tmp = TmpFile::beside(dest);
+    std::fs::write(&tmp.0, bytes).map_err(io_err)?;
+    std::fs::rename(&tmp.0, dest).map_err(io_err)?;
     Ok(())
 }
 

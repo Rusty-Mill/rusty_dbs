@@ -148,13 +148,27 @@ fn parse_target(name: &str, body: &Value) -> Result<ExportTarget, DbsError> {
     if t.passphrase_env.is_some() && t.is_dir() {
         return Err(bad(name, "passphrase_env applies to file formats only"));
     }
+    // The directory exporters would silently ignore these.
+    let unused: &[&str] = match t.format.as_str() {
+        "notes" => &["include_deleted", "no_raw", "wiki_grouping"],
+        "wiki-dir" => &["include_deleted", "no_raw"],
+        _ => &[],
+    };
+    if let Some(k) = unused.iter().find(|k| body.contains_key(**k)) {
+        return Err(bad(name, &format!("{k} does not apply to {}", t.format)));
+    }
     Ok(t)
 }
 
 /// Parses the top-level `[exports]` table, sorted by name.
 pub(crate) fn parse_targets(raw: &Value) -> Result<Vec<ExportTarget>, DbsError> {
-    let Some(Value::Table(table)) = raw.as_table().and_then(|t| t.get("exports")) else {
+    let Some(exports) = raw.as_table().and_then(|t| t.get("exports")) else {
         return Ok(Vec::new());
+    };
+    let Value::Table(table) = exports else {
+        return Err(DbsError::Config(
+            "exports must be a table of [exports.NAME] blocks".into(),
+        ));
     };
     let mut out: Vec<ExportTarget> = table
         .iter()
@@ -164,16 +178,111 @@ pub(crate) fn parse_targets(raw: &Value) -> Result<Vec<ExportTarget>, DbsError> 
     Ok(out)
 }
 
-/// `inc.ndjson` -> `inc-20261225T080000123Z.ndjson` (UTC to the millisecond).
-fn stamped(out: &Path, now: jiff::Timestamp) -> PathBuf {
+/// `inc.ndjson` -> `inc-20261225T080000123Z.ndjson` (UTC to the millisecond),
+/// then `...123Z-1.ndjson` and so on for `n > 0`.
+fn stamped(out: &Path, now: jiff::Timestamp, n: u32) -> PathBuf {
     let stem = out.file_stem().unwrap_or_default().to_string_lossy();
     let ms = now.subsec_nanosecond() / 1_000_000;
-    let stamp = format!("{}{ms:03}Z", now.strftime("%Y%m%dT%H%M%S"));
+    let mut stamp = format!("{}{ms:03}Z", now.strftime("%Y%m%dT%H%M%S"));
+    if n > 0 {
+        stamp.push_str(&format!("-{n}"));
+    }
     let name = match out.extension() {
         Some(ext) => format!("{stem}-{stamp}.{}", ext.to_string_lossy()),
         None => format!("{stem}-{stamp}"),
     };
     out.with_file_name(name)
+}
+
+/// Claims an unused stamped name by creating it empty (exclusive create), so
+/// no other target or run can publish a delta to the same file.
+fn reserve(out: &Path, now: jiff::Timestamp) -> Result<PathBuf, DbsError> {
+    let mut n = 0;
+    loop {
+        let path = stamped(out, now, n);
+        match std::fs::File::create_new(&path) {
+            Ok(_) => return Ok(path),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < 1000 => n += 1,
+            Err(e) => {
+                return Err(DbsError::Storage(format!(
+                    "failed to create {}: {e}",
+                    path.display()
+                )))
+            }
+        }
+    }
+}
+
+/// Makes a rename in `path`'s directory durable.
+fn sync_parent(path: &Path) -> Result<(), DbsError> {
+    #[cfg(unix)]
+    if let Some(dir) = path.parent() {
+        std::fs::File::open(dir)
+            .and_then(|d| d.sync_all())
+            .map_err(|e| DbsError::Storage(format!("failed to sync {}: {e}", dir.display())))?;
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
+/// `path` with symlinks and `..` resolved; a missing file resolves its parent.
+fn real(path: &Path) -> std::io::Result<PathBuf> {
+    if let Ok(p) = path.canonicalize() {
+        return Ok(p);
+    }
+    let abs = std::path::absolute(path)?;
+    match (abs.parent(), abs.file_name()) {
+        (Some(dir), Some(name)) => Ok(dir.canonicalize()?.join(name)),
+        _ => Ok(abs),
+    }
+}
+
+/// Same file by resolved path (name compared ignoring ASCII case, to be safe
+/// on case-insensitive filesystems) or, on Unix, by hard link.
+fn same_file(a: &Path, b: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let (Ok(x), Ok(y)) = (std::fs::metadata(a), std::fs::metadata(b)) {
+            if x.dev() == y.dev() && x.ino() == y.ino() {
+                return true;
+            }
+        }
+    }
+    let (Ok(a), Ok(b)) = (real(a), real(b)) else {
+        return false;
+    };
+    a.parent() == b.parent()
+        && a.file_name()
+            .unwrap_or_default()
+            .eq_ignore_ascii_case(b.file_name().unwrap_or_default())
+}
+
+/// Rejects an `out` that names a file dbs itself depends on.
+fn check_out(cfg: &Config, cursor_path: &Path, name: &str, out: &Path) -> Result<(), DbsError> {
+    // Created first so `missing/../dbs.toml` resolves like the write would.
+    if let Some(dir) = out.parent() {
+        std::fs::create_dir_all(dir)
+            .map_err(|e| DbsError::Storage(format!("failed to create export directory: {e}")))?;
+    }
+    let mut protected = vec![cfg.env_file_path(), cursor_path.to_path_buf()];
+    protected.extend(cfg.source_path.clone());
+    if cfg.database != ":memory:" {
+        let db = cfg.database_path();
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            let mut p = db.clone().into_os_string();
+            p.push(suffix);
+            protected.push(p.into());
+        }
+    }
+    match protected.iter().find(|p| same_file(out, p)) {
+        Some(p) => Err(bad(
+            name,
+            &format!("out must not be {}, which dbs uses", p.display()),
+        )),
+        None => Ok(()),
+    }
 }
 
 fn opt(v: &[String]) -> Option<Vec<String>> {
@@ -187,6 +296,7 @@ fn run_one(
     t: &ExportTarget,
 ) -> Result<ExportResult, DbsError> {
     let out = cfg.resolve_path(&t.out);
+    check_out(cfg, cursor_path, &t.name, &out)?;
     match t.format.as_str() {
         "notes" => {
             return crate::export_notes(
@@ -234,14 +344,20 @@ fn run_one(
         None => None,
     };
     let path = if t.incremental {
-        stamped(&out, now)
+        reserve(&out, now)?
     } else {
         out
     };
     // The cursor trails run start: a concurrent backup stamps rows before it commits.
     let run_start = crate::minus_secs(now, crate::export_cursor::CURSOR_OVERLAP_SECS);
-    let result = service.export(&query, &t.format, &path, passphrase.as_deref())?;
+    let result = service.export(&query, &t.format, &path, passphrase.as_deref());
+    if t.incremental && result.is_err() {
+        // Drop the empty reservation.
+        let _ = std::fs::remove_file(&path);
+    }
+    let result = result?;
     if t.incremental {
+        sync_parent(&path)?;
         crate::export_cursor::save_cursor(cursor_path, &cursor_key, run_start)?;
     }
     Ok(result)

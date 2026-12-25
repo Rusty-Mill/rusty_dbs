@@ -40,6 +40,7 @@ pub mod storage;
 pub mod sync;
 pub mod templates;
 pub mod timeutil;
+mod tmp_file;
 pub mod versioning;
 
 pub use cancel::CancelToken;

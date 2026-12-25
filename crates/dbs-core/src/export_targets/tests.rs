@@ -117,6 +117,26 @@ fn rejects_bad_targets_naming_the_target() {
             "format='ndjson'\nout='x'\nsources='raindrop'",
             "array of strings",
         ),
+        (
+            "format='notes'\nout='x'\ninclude_deleted=true",
+            "does not apply to notes",
+        ),
+        (
+            "format='notes'\nout='x'\nwiki_grouping='item'",
+            "does not apply to notes",
+        ),
+        (
+            "format='notes'\nout='x'\nno_raw=false",
+            "does not apply to notes",
+        ),
+        (
+            "format='wiki-dir'\nout='x'\nno_raw=true",
+            "does not apply to wiki-dir",
+        ),
+        (
+            "format='wiki-dir'\nout='x'\ninclude_deleted=true",
+            "does not apply to wiki-dir",
+        ),
     ] {
         let err = config(&dir, &format!("[exports.t]\n{body}\n"))
             .unwrap_err()
@@ -204,4 +224,123 @@ fn only_filters_by_name_and_unknown_name_runs_nothing() {
     let err = run(&cfg, &dir, &["a", "nope"]).unwrap_err().to_string();
     assert!(err.contains("nope"));
     assert!(!dir.join("a.ndjson").exists(), "unknown name runs nothing");
+}
+
+#[test]
+fn exports_that_is_not_a_table_is_an_error() {
+    let dir = tmp("shape");
+    let path = dir.join("dbs.toml");
+    for body in [
+        "exports='vault'",
+        "exports=['vault']",
+        "[[exports]]\nout='x'",
+    ] {
+        std::fs::write(&path, body).unwrap();
+        let err = load_config(&path).unwrap_err().to_string();
+        assert!(err.contains("exports must be a table"), "{body}: {err}");
+    }
+}
+
+#[test]
+fn same_stamp_reservations_get_distinct_files() {
+    let dir = tmp("stamp");
+    let now = jiff::Timestamp::now();
+    let out = dir.join("inc.ndjson");
+    let a = reserve(&out, now).unwrap();
+    std::fs::write(&a, "published").unwrap();
+    let b = reserve(&out, now).unwrap();
+    assert_ne!(a, b);
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), "published");
+}
+
+#[test]
+fn concurrent_runs_neither_fail_nor_lose_files() {
+    let dir = tmp("concurrent");
+    let cfg = config(
+        &dir,
+        "[exports.inc]\nformat='ndjson'\nout='out/inc.ndjson'\nincremental=true\n\
+         [exports.snap]\nformat='json'\nout='out/snap.json'\n\
+         [exports.vault]\nformat='notes'\nout='vault'\n",
+    )
+    .unwrap();
+    for _ in 0..10 {
+        let _ = std::fs::remove_file(dir.join(crate::export_cursor::CURSOR_FILENAME));
+        let _ = std::fs::remove_dir_all(dir.join("out"));
+        std::thread::scope(|s| {
+            let runs: Vec<_> = (0..6)
+                .map(|_| s.spawn(|| run(&cfg, &dir, &[]).unwrap()))
+                .collect();
+            for r in runs {
+                for o in r.join().unwrap() {
+                    assert!(o.result.is_ok(), "{o:?}");
+                }
+            }
+        });
+        let deltas = files(&dir.join("out"), "inc-");
+        assert_eq!(deltas.len(), 6, "one file per run: {deltas:?}");
+        assert!(files(&dir.join("out"), "")
+            .iter()
+            .all(|f| !f.ends_with(".tmp")));
+    }
+}
+
+#[test]
+fn failed_incremental_export_leaves_no_file_and_no_cursor() {
+    let dir = tmp("failed");
+    let cfg = config(
+        &dir,
+        "[exports.w]\nformat='wiki'\nout='out/w.zip'\nincremental=true\nwiki_grouping='nope'\n",
+    )
+    .unwrap();
+    assert!(run(&cfg, &dir, &[]).unwrap()[0].result.is_err());
+    assert!(files(&dir.join("out"), "").is_empty());
+    let cursors = dir.join(crate::export_cursor::CURSOR_FILENAME);
+    assert!(crate::export_cursor::load_cursor(&cursors, "target:w")
+        .unwrap()
+        .is_none());
+}
+
+#[test]
+fn out_naming_a_file_dbs_uses_is_rejected_and_left_unchanged() {
+    let dir = tmp("protected");
+    let kept = [
+        "dbs.toml",
+        "db.sqlite3",
+        "db.sqlite3-wal",
+        ".env",
+        "export-cursors.json",
+    ];
+    let mut outs: Vec<&str> = kept.to_vec();
+    outs.extend(["DBS.TOML", "missing/../dbs.toml"]);
+    #[cfg(unix)]
+    outs.extend(["symlink", "hardlink"]);
+    let mut body = String::from("[exports.zz_ok]\nformat='ndjson'\nout='ok.ndjson'\n");
+    for (i, out) in outs.iter().enumerate() {
+        body.push_str(&format!("[exports.t{i}]\nformat='json'\nout='{out}'\n"));
+    }
+    body.push_str("[exports.u]\nformat='notes'\nout='dbs.toml'\n");
+    let cfg = config(&dir, &body).unwrap();
+    for name in &kept[1..] {
+        std::fs::write(dir.join(name), "{}").unwrap();
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(dir.join(".env"), dir.join("symlink")).unwrap();
+        std::fs::hard_link(dir.join("db.sqlite3"), dir.join("hardlink")).unwrap();
+    }
+    let before: Vec<Vec<u8>> = kept
+        .iter()
+        .map(|n| std::fs::read(dir.join(n)).unwrap())
+        .collect();
+    let out = run(&cfg, &dir, &[]).unwrap();
+    for o in &out {
+        match &o.result {
+            Ok(_) => assert_eq!(o.name, "zz_ok"),
+            Err(e) => assert!(e.to_string().contains("which dbs uses"), "{e}"),
+        }
+    }
+    assert_eq!(out.iter().filter(|o| o.result.is_ok()).count(), 1);
+    for (name, bytes) in kept.iter().zip(before) {
+        assert_eq!(std::fs::read(dir.join(name)).unwrap(), bytes, "{name}");
+    }
 }

@@ -149,7 +149,13 @@ incremental = true            # only rows changed since this target's last run, 
 Also: `no_raw`, `wiki_grouping`, `passphrase_env` (encrypt; file formats). Each incremental
 target keeps its own cursor (`target:NAME` in `export-cursors.json`). A failing target is
 reported and skipped without stopping the others or the snapshot, and the command exits 1.
-Unknown keys, formats and names are config errors.
+Unknown keys, formats and names are config errors, as are options a directory format does not
+use (`include_deleted`, `no_raw`, and for `notes` also `wiki_grouping`). A target whose `out` is
+the database (or its sidecar files), the config, `.env` or `export-cursors.json` fails.
+
+`notes` and `wiki-dir` overwrite files in `out` that share a generated name (`<title>.md`,
+`index.md`, page names), including ones you wrote by hand, and these targets run unattended after
+a backup. Give them a directory of their own.
 
 ## Disaster recovery
 
