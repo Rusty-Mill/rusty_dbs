@@ -18,7 +18,7 @@
 //! out = "exports/bookmarks.html"
 //! ```
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use toml::Value;
 
@@ -285,6 +285,48 @@ fn check_out(cfg: &Config, cursor_path: &Path, name: &str, out: &Path) -> Result
     }
 }
 
+/// Where a write to `path` would land, resolving symlinks and `..` without
+/// needing (or creating) the missing directories.
+fn destination(path: &Path) -> PathBuf {
+    let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut out = PathBuf::new();
+    for part in abs.components() {
+        match part {
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::Normal(name) => {
+                out.push(name);
+                if let Ok(resolved) = out.canonicalize() {
+                    out = resolved;
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// Two targets with one `out` would overwrite each other. Case is ignored,
+/// to be safe on case-insensitive filesystems.
+fn check_distinct_outs(cfg: &Config) -> Result<(), DbsError> {
+    let mut seen: Vec<(&str, PathBuf)> = Vec::new();
+    for t in &cfg.exports {
+        let out = destination(&cfg.resolve_path(&t.out));
+        if let Some((other, _)) = seen.iter().find(|(_, p)| {
+            p.as_os_str().eq_ignore_ascii_case(out.as_os_str()) || same_file(p, &out)
+        }) {
+            return Err(DbsError::Config(format!(
+                "[exports.{other}] and [exports.{}] have the same out: {}",
+                t.name,
+                out.display()
+            )));
+        }
+        seen.push((&t.name, out));
+    }
+    Ok(())
+}
+
 fn opt(v: &[String]) -> Option<Vec<String>> {
     (!v.is_empty()).then(|| v.to_vec())
 }
@@ -365,7 +407,8 @@ fn run_one(
 
 /// Runs the named targets (all when `only` is empty), in name order. A
 /// failing target is reported in its outcome and the rest still run. An
-/// unknown name is a config error and runs nothing.
+/// unknown name, or two configured targets with the same `out`, is a config
+/// error and runs nothing.
 pub fn run_targets(
     service: &BackupService,
     cfg: &Config,
@@ -380,6 +423,7 @@ pub fn run_targets(
             "no export target named {missing:?}"
         )));
     }
+    check_distinct_outs(cfg)?;
     Ok(cfg
         .exports
         .iter()

@@ -314,12 +314,7 @@ fn out_naming_a_file_dbs_uses_is_rejected_and_left_unchanged() {
     outs.extend(["DBS.TOML", "missing/../dbs.toml"]);
     #[cfg(unix)]
     outs.extend(["symlink", "hardlink"]);
-    let mut body = String::from("[exports.zz_ok]\nformat='ndjson'\nout='ok.ndjson'\n");
-    for (i, out) in outs.iter().enumerate() {
-        body.push_str(&format!("[exports.t{i}]\nformat='json'\nout='{out}'\n"));
-    }
-    body.push_str("[exports.u]\nformat='notes'\nout='dbs.toml'\n");
-    let cfg = config(&dir, &body).unwrap();
+    config(&dir, "").unwrap();
     for name in &kept[1..] {
         std::fs::write(dir.join(name), "{}").unwrap();
     }
@@ -332,15 +327,71 @@ fn out_naming_a_file_dbs_uses_is_rejected_and_left_unchanged() {
         .iter()
         .map(|n| std::fs::read(dir.join(n)).unwrap())
         .collect();
-    let out = run(&cfg, &dir, &[]).unwrap();
-    for o in &out {
-        match &o.result {
-            Ok(_) => assert_eq!(o.name, "zz_ok"),
-            Err(e) => assert!(e.to_string().contains("which dbs uses"), "{e}"),
-        }
+    // One config per spelling: together they would be rejected as duplicates.
+    let mut cases: Vec<(&str, &str)> = outs.iter().map(|out| ("json", *out)).collect();
+    cases.push(("notes", "dbs.toml"));
+    for (format, out) in cases {
+        let cfg = config(
+            &dir,
+            &format!(
+                "[exports.t]\nformat='{format}'\nout='{out}'\n\
+                 [exports.zz_ok]\nformat='ndjson'\nout='ok.ndjson'\n"
+            ),
+        )
+        .unwrap();
+        // `config` rewrote dbs.toml; it must survive the run as written.
+        let written = std::fs::read(dir.join("dbs.toml")).unwrap();
+        let results = run(&cfg, &dir, &[]).unwrap();
+        let err = results[0].result.as_ref().unwrap_err().to_string();
+        assert!(err.contains("which dbs uses"), "{out}: {err}");
+        assert!(results[1].result.is_ok(), "{out}");
+        assert_eq!(std::fs::read(dir.join("dbs.toml")).unwrap(), written);
     }
-    assert_eq!(out.iter().filter(|o| o.result.is_ok()).count(), 1);
-    for (name, bytes) in kept.iter().zip(before) {
+    for (name, bytes) in kept.iter().zip(before).skip(1) {
         assert_eq!(std::fs::read(dir.join(name)).unwrap(), bytes, "{name}");
+    }
+}
+
+#[test]
+fn targets_sharing_an_out_run_nothing() {
+    let dir = tmp("shared");
+    std::fs::create_dir_all(dir.join("real")).unwrap();
+    std::fs::write(dir.join("linked.json"), "kept").unwrap();
+    #[allow(unused_mut)]
+    let mut pairs = vec![
+        ("a.json", "a.json"),
+        ("a.json", "A.JSON"),
+        ("new/a.json", "new/x/../a.json"),
+        ("new/a.json", "NEW/a.json"),
+    ];
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(dir.join("real"), dir.join("alias")).unwrap();
+        std::os::unix::fs::symlink(dir.join("linked.json"), dir.join("link.json")).unwrap();
+        std::fs::hard_link(dir.join("linked.json"), dir.join("hard.json")).unwrap();
+        pairs.extend([
+            ("real/new.json", "alias/new.json"),
+            ("linked.json", "link.json"),
+            ("linked.json", "hard.json"),
+        ]);
+    }
+    for (a, b) in pairs {
+        let cfg = config(
+            &dir,
+            &format!(
+                "[exports.a_first]\nformat='ndjson'\nout='first.ndjson'\n\
+                 [exports.b]\nformat='json'\nout='{a}'\n[exports.c]\nformat='json'\nout='{b}'\n"
+            ),
+        )
+        .unwrap();
+        for only in [&[][..], &["a_first"][..]] {
+            let err = run(&cfg, &dir, only).unwrap_err().to_string();
+            assert!(err.contains("same out"), "{a} {b}: {err}");
+        }
+        assert!(!dir.join("first.ndjson").exists() && !dir.join("new").exists());
+        assert_eq!(
+            std::fs::read_to_string(dir.join("linked.json")).unwrap(),
+            "kept"
+        );
     }
 }
