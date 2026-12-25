@@ -58,6 +58,7 @@ use crate::export::ExportResult;
 use crate::service::BackupService;
 use crate::storage::ExportQuery;
 use crate::timeutil::{iso_z, parse_iso};
+use crate::tmp_file::TmpFile;
 
 pub const STATE_FILENAME: &str = ".dbs_export_state.json";
 
@@ -165,12 +166,9 @@ fn resolve_filename(
 }
 
 fn write_atomically(dest: &Path, bytes: &[u8]) -> Result<(), DbsError> {
-    let mut tmp_name = dest.file_name().unwrap_or_default().to_os_string();
-    tmp_name.push(".tmp");
-    let tmp = dest.with_file_name(tmp_name);
-    std::fs::write(&tmp, bytes).map_err(io_err)?;
-    std::fs::rename(&tmp, dest).map_err(io_err)?;
-    Ok(())
+    TmpFile::write(dest, bytes)
+        .and_then(|tmp| tmp.persist(dest))
+        .map_err(io_err)
 }
 
 fn temp_zip_path(label: &str) -> std::path::PathBuf {
@@ -199,6 +197,47 @@ pub fn export_notes(
     since: Option<Timestamp>,
     incremental: bool,
 ) -> Result<ExportResult, DbsError> {
+    write_notes(
+        service,
+        out_dir,
+        sources,
+        item_types,
+        since,
+        incremental,
+        None,
+    )
+}
+
+/// Notes for the rows changed in the database since `changed_since` (all live
+/// items when `None`), deletions flagged: unlike the item-date cutoff above,
+/// this sees old items that arrived late.
+pub(crate) fn export_notes_changed(
+    service: &BackupService,
+    out_dir: &Path,
+    sources: Option<&[String]>,
+    item_types: Option<&[String]>,
+    changed_since: Option<Timestamp>,
+) -> Result<ExportResult, DbsError> {
+    write_notes(
+        service,
+        out_dir,
+        sources,
+        item_types,
+        None,
+        false,
+        changed_since,
+    )
+}
+
+fn write_notes(
+    service: &BackupService,
+    out_dir: &Path,
+    sources: Option<&[String]>,
+    item_types: Option<&[String]>,
+    since: Option<Timestamp>,
+    incremental: bool,
+    changed_since: Option<Timestamp>,
+) -> Result<ExportResult, DbsError> {
     std::fs::create_dir_all(out_dir)
         .map_err(|e| DbsError::Storage(format!("failed to create export directory: {e}")))?;
     let state = load_state(out_dir);
@@ -225,6 +264,7 @@ pub fn export_notes(
         sources: sources.map(|s| s.to_vec()),
         item_types: item_types.map(|s| s.to_vec()),
         since: effective_since,
+        changed_since,
         include_deleted: false,
         include_revisions: false,
         include_raw: false,
@@ -500,6 +540,7 @@ mod tests {
             canary: Default::default(),
             parallel: 1,
             snapshot: Default::default(),
+            exports: Default::default(),
             sources: HashMap::new(),
             connectors: HashMap::new(),
             connectors_dir: None,

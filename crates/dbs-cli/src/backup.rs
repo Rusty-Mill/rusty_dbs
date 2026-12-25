@@ -183,7 +183,7 @@ pub(super) fn cmd_backup(
                 // an older snapshot out.
                 let nothing_due = only_due && results.is_empty();
                 if code == 0 && !dry_run && !nothing_due && !stop_requested.cancelled() {
-                    return snapshot_after_backup(config_path, &mut service, &cfg);
+                    return after_backup(config_path, &mut service, &cfg);
                 }
                 code
             }
@@ -245,6 +245,27 @@ pub(super) fn snapshot_passphrase(
     };
     let store = load_env_secret_store(config_path);
     dbs_core::resolve_passphrase(Some(&store), env_name).map(Some)
+}
+
+/// Post-backup steps after a fully successful `backup --all`: export
+/// targets, then the snapshot. Independent: a failed export still lets the
+/// snapshot run. Returns the first non-zero exit code.
+fn after_backup(
+    config_path: &Path,
+    service: &mut BackupService<'_>,
+    cfg: &dbs_core::config::Config,
+) -> i32 {
+    let exports = if cfg.exports.is_empty() {
+        0
+    } else {
+        run_export_targets(service, cfg, &[])
+    };
+    let snapshot = snapshot_after_backup(config_path, service, cfg);
+    if exports != 0 {
+        exports
+    } else {
+        snapshot
+    }
 }
 
 /// Runs the configured snapshot after a fully successful `backup --all`.

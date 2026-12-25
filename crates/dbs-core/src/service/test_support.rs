@@ -59,6 +59,7 @@ pub(super) fn test_config(sources: HashMap<String, SourceConfig>) -> Config {
         canary: Default::default(),
         parallel: 1,
         snapshot: Default::default(),
+        exports: Default::default(),
         sources,
         connectors: HashMap::new(),
         connectors_dir: None,
