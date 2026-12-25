@@ -5,27 +5,20 @@
 //! original `items.url` is never touched. Rules lean toward *not* merging:
 //! a false split costs a missed duplicate, a false merge hides a real item.
 //!
-//! Generic rules: http(s) only; scheme forced to https; host lowercased with
-//! a leading `www.`/`m.`/`amp.` dropped; fragment, default port, trailing
-//! slash and known tracking parameters dropped; the remaining query sorted.
-//! Per-host rules (see [`HOST_RULES`]) rewrite YouTube and Reddit spellings.
+//! Generic rules (any host): http(s) only; scheme forced to https; host
+//! lowercased with a leading `www.` dropped; fragment, default port, trailing
+//! slash and click-tracking parameters (`utm_*`, `fbclid`, ...) dropped. All
+//! other query parameters keep their order, repeats and values (re-encoded, so
+//! `a=x%26b%3Dy` and `a=x&b=y` stay distinct). Host-specific rewrites (YouTube,
+//! Reddit, including their `m.`/`old.` mirrors) live in [`HOST_RULES`]; nothing
+//! is assumed about AMP or mobile variants of unknown hosts.
 
 use reqwest::Url;
 
 /// Query parameters that only track the click, never pick the page.
 /// (`ref` is deliberately absent: some sites use it to select content.)
 const TRACKING_PARAMS: &[&str] = &[
-    "fbclid",
-    "gclid",
-    "dclid",
-    "msclkid",
-    "mc_cid",
-    "mc_eid",
-    "igshid",
-    "yclid",
-    "_ga",
-    "amp",
-    "outputType",
+    "fbclid", "gclid", "dclid", "msclkid", "mc_cid", "mc_eid", "igshid", "yclid", "_ga",
 ];
 
 /// Host-specific rewrites, tried in order on the www-stripped host.
@@ -49,36 +42,35 @@ pub fn canonical_url(raw: &str) -> Option<String> {
 
 fn strip_host_prefix(host: &str) -> String {
     let host = host.to_ascii_lowercase();
-    for prefix in ["www.", "m.", "amp."] {
-        if let Some(rest) = host.strip_prefix(prefix) {
-            return rest.to_string();
-        }
-    }
-    host
+    host.strip_prefix("www.")
+        .map_or(host.clone(), str::to_string)
 }
 
 fn is_tracking(key: &str) -> bool {
     key.starts_with("utm_") || TRACKING_PARAMS.contains(&key)
 }
 
+/// Form-encodes `pairs` exactly as the URL standard does, via a scratch URL.
+fn encode_query(pairs: &[(String, String)]) -> String {
+    let mut scratch = Url::parse("https://x/").expect("static URL parses");
+    scratch.query_pairs_mut().extend_pairs(pairs);
+    scratch.query().unwrap_or_default().to_string()
+}
+
 fn generic(host: &str, url: &Url) -> String {
-    let mut path = url.path().trim_end_matches('/');
-    path = path.strip_suffix("/amp").unwrap_or(path);
-    let mut query: Vec<(String, String)> = url
+    let pairs: Vec<(String, String)> = url
         .query_pairs()
         .filter(|(k, _)| !is_tracking(k))
         .map(|(k, v)| (k.into_owned(), v.into_owned()))
         .collect();
-    query.sort();
     let mut out = format!("https://{host}");
     if let Some(port) = url.port() {
         out.push_str(&format!(":{port}"));
     }
-    out.push_str(path);
-    if !query.is_empty() {
-        let pairs: Vec<String> = query.iter().map(|(k, v)| format!("{k}={v}")).collect();
+    out.push_str(url.path().trim_end_matches('/'));
+    if !pairs.is_empty() {
         out.push('?');
-        out.push_str(&pairs.join("&"));
+        out.push_str(&encode_query(&pairs));
     }
     out
 }
@@ -104,11 +96,13 @@ fn youtube(host: &str, url: &Url) -> Option<String> {
     let seg = segments(url);
     match host {
         "youtu.be" => watch(seg.first()?),
-        "youtube.com" | "music.youtube.com" | "youtube-nocookie.com" => match seg.as_slice() {
-            ["watch"] => watch(&url.query_pairs().find(|(k, _)| k == "v")?.1),
-            ["shorts" | "embed" | "live" | "v", id, ..] => watch(id),
-            _ => None,
-        },
+        "youtube.com" | "m.youtube.com" | "music.youtube.com" | "youtube-nocookie.com" => {
+            match seg.as_slice() {
+                ["watch"] => watch(&url.query_pairs().find(|(k, _)| k == "v")?.1),
+                ["shorts" | "embed" | "live" | "v", id, ..] => watch(id),
+                _ => None,
+            }
+        }
         _ => None,
     }
 }
@@ -121,7 +115,8 @@ fn reddit(host: &str, url: &Url) -> Option<String> {
     let post = match (host, seg.as_slice()) {
         ("redd.it", [id]) => (*id, None),
         (h, rest) if reddit_host(h) => match rest {
-            ["r" | "user", _, "comments", id, _, comment, ..] => (*id, Some(*comment)),
+            ["r" | "user", _, "comments", id, _, comment, ..]
+            | ["comments", id, _, comment, ..] => (*id, Some(*comment)),
             ["r" | "user", _, "comments", id, ..] | ["comments", id, ..] => (*id, None),
             _ => return None,
         },
@@ -163,7 +158,7 @@ mod tests {
     fn strips_tracking_fragment_slash_and_www() {
         assert_eq!(
             c("HTTP://www.Example.com/a/b/?utm_source=x&b=2&a=1&fbclid=z#frag").unwrap(),
-            "https://example.com/a/b?a=1&b=2"
+            "https://example.com/a/b?b=2&a=1"
         );
         assert_eq!(c("https://example.com").unwrap(), "https://example.com");
         assert_eq!(
@@ -212,17 +207,50 @@ mod tests {
     }
 
     #[test]
-    fn amp_spellings_merge() {
-        same("https://amp.example.com/story", "https://example.com/story");
-        same("https://example.com/story/amp", "https://example.com/story");
-        same(
+    fn unknown_host_variants_are_not_assumed_equal() {
+        differ("https://amp.example.com/story", "https://example.com/story");
+        differ("https://m.example.com/story", "https://example.com/story");
+        differ("https://example.com/story/amp", "https://example.com/story");
+        differ(
             "https://example.com/story?amp=1",
             "https://example.com/story",
         );
-        same(
-            "https://example.com/story?outputType=amp",
-            "https://example.com/story",
+        differ(
+            "https://example.com/p?a=1&b=2",
+            "https://example.com/p?b=2&a=1",
         );
+    }
+
+    #[test]
+    fn query_values_keep_their_structure() {
+        differ(
+            "https://example.com/p?a=x%26b%3Dy",
+            "https://example.com/p?a=x&b=y",
+        );
+        differ(
+            "https://example.com/p?a=1&a=2",
+            "https://example.com/p?a=2&a=1",
+        );
+        differ("https://example.com/p?a=1&a=2", "https://example.com/p?a=1");
+        assert_eq!(
+            c("https://example.com/p?q=a%20b%2Bc&t=%3D&utm_medium=x").unwrap(),
+            "https://example.com/p?q=a+b%2Bc&t=%3D"
+        );
+    }
+
+    #[test]
+    fn output_is_idempotent() {
+        for u in [
+            "https://www.Example.com/a/b/?utm_source=x&q=a%20b%26c&q=2#f",
+            "http://example.com:8080/p/?a=x%26b%3Dy",
+            "https://youtu.be/dQw4w9WgXcQ?si=1",
+            "https://old.reddit.com/r/rust/comments/abc123/t/xyz789/?context=3",
+            "https://redd.it/abc123",
+            "https://m.youtube.com/shorts/dQw4w9WgXcQ",
+        ] {
+            let once = c(u).unwrap();
+            assert_eq!(c(&once).as_deref(), Some(once.as_str()), "{u} -> {once}");
+        }
     }
 
     #[test]
@@ -243,6 +271,23 @@ mod tests {
             "https://reddit.com/r/a/comments/abc1/t/c1",
             "https://reddit.com/r/a/comments/abc1/t/c2",
         );
+        // A comment permalink is not its post, in either spelling.
+        differ(
+            "https://reddit.com/r/a/comments/abc1/t/c1",
+            "https://reddit.com/comments/abc1",
+        );
+        differ(
+            "https://reddit.com/comments/abc1/_/c1",
+            "https://reddit.com/comments/abc1",
+        );
+        differ(
+            "https://reddit.com/comments/abc1/_/c1",
+            "https://reddit.com/comments/abc1/_/c2",
+        );
+        same(
+            "https://reddit.com/comments/abc1/_/c1",
+            "https://old.reddit.com/r/a/comments/abc1/t/c1/",
+        );
         differ("https://example.com/Foo", "https://example.com/foo");
         differ("https://example.com/p?id=1", "https://example.com/p?id=2");
         differ("https://example.com/p?ref=a", "https://example.com/p?ref=b");
@@ -250,7 +295,6 @@ mod tests {
         differ("https://example.com:8080/a", "https://example.com/a");
         // A channel page is not a video; it must keep its own identity.
         differ("https://youtube.com/@chan", "https://youtube.com/@other");
-        // A subdomain that is not a known mirror prefix stays distinct.
         differ("https://blog.example.com/a", "https://example.com/a");
         // A non-reddit host must not hit the reddit rule.
         differ(
