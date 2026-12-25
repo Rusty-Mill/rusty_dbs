@@ -8,6 +8,7 @@
 pub mod browser_profile;
 pub mod canary;
 pub mod cancel;
+pub mod canonical_url;
 pub mod capabilities;
 pub mod changefeed;
 pub mod config;

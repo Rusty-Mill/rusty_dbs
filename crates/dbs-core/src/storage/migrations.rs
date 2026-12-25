@@ -180,6 +180,14 @@ CREATE TABLE item_health (
 CREATE INDEX idx_item_health_rotted ON item_health(fail_count) WHERE fail_count >= 2;
 "#;
 
+// Canonical URL (`canonical_url::canonical_url`) for cross-source duplicate
+// grouping. Nullable and derived from `url`: filled on ingest and rebuilt by
+// `dbs canonicalize`, so no data is rewritten here.
+const MIGRATION_0008: &str = r#"
+ALTER TABLE items ADD COLUMN canonical_url TEXT;
+CREATE INDEX idx_items_canonical ON items(canonical_url) WHERE canonical_url IS NOT NULL;
+"#;
+
 /// `(version, sql)` in ascending order.
 pub const MIGRATIONS: &[(i64, &str)] = &[
     (1, MIGRATION_0001),
@@ -189,6 +197,7 @@ pub const MIGRATIONS: &[(i64, &str)] = &[
     (5, MIGRATION_0005),
     (6, MIGRATION_0006),
     (7, MIGRATION_0007),
+    (8, MIGRATION_0008),
 ];
 
 pub const SCHEMA_VERSION: i64 = MIGRATIONS[MIGRATIONS.len() - 1].0;
@@ -297,7 +306,7 @@ mod tests {
     fn migrate_applies_all_migrations_to_a_fresh_database() {
         let mut conn = Connection::open_in_memory().unwrap();
         let applied = migrate(&mut conn).unwrap();
-        assert_eq!(applied, vec![1, 2, 3, 4, 5, 6, 7]);
+        assert_eq!(applied, vec![1, 2, 3, 4, 5, 6, 7, 8]);
     }
 
     #[test]
@@ -368,7 +377,7 @@ mod tests {
 
     #[test]
     fn schema_version_matches_the_last_migration() {
-        assert_eq!(SCHEMA_VERSION, 7);
+        assert_eq!(SCHEMA_VERSION, 8);
     }
 
     #[test]

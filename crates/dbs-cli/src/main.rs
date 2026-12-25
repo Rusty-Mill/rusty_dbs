@@ -45,6 +45,7 @@ mod research;
 
 mod backup;
 mod books;
+mod duplicates;
 mod export;
 mod inspect;
 mod linkcheck;
@@ -55,6 +56,7 @@ mod sources;
 
 use backup::*;
 use books::*;
+use duplicates::*;
 use export::*;
 use inspect::*;
 use linkcheck::*;
@@ -371,6 +373,21 @@ enum Command {
         /// GET this URL when everything is fresh (dead-man ping).
         #[arg(long = "ping-url")]
         ping_url: Option<String>,
+        /// Emit JSON.
+        #[arg(long = "json")]
+        json_out: bool,
+    },
+    /// List links saved in more than one source (same canonical URL).
+    Duplicates {
+        /// Show at most N groups.
+        #[arg(long, short = 'n', default_value_t = 50)]
+        limit: u32,
+        /// Emit JSON.
+        #[arg(long = "json")]
+        json_out: bool,
+    },
+    /// Recompute every item's canonical URL (run once after upgrading).
+    Canonicalize {
         /// Emit JSON.
         #[arg(long = "json")]
         json_out: bool,
@@ -774,6 +791,8 @@ fn run() -> i32 {
             ping_url,
             json_out,
         } => cmd_check_freshness(&cli.config, &max_age, webhook_url, ping_url, json_out),
+        Command::Duplicates { limit, json_out } => cmd_duplicates(&cli.config, limit, json_out),
+        Command::Canonicalize { json_out } => cmd_canonicalize(&cli.config, json_out),
         Command::CheckLinks {
             limit,
             recheck_after,

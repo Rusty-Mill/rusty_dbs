@@ -1542,3 +1542,136 @@ fn changed_since_returns_only_recent_changes_plus_tombstones() {
         0
     );
 }
+
+fn seed(storage: &mut SqliteStorage, source: &str, ext: &str, url: Option<&str>) {
+    let src = storage.upsert_source(source, source, "p", "{}", 1).unwrap();
+    let run = storage.begin_run(src.id, "p", "incremental", None).unwrap();
+    let mut it = prepared(ext, ext);
+    it.url = url.map(str::to_string);
+    storage.upsert_items(src.id, run, &[it], false, 0).unwrap();
+}
+
+fn canonical_of_ext(storage: &SqliteStorage, ext: &str) -> Option<String> {
+    storage
+        .conn
+        .query_row(
+            "SELECT canonical_url FROM items WHERE external_id = ?1",
+            [ext],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+#[test]
+fn ingest_fills_canonical_url_and_keeps_the_original() {
+    let mut storage = open();
+    seed(
+        &mut storage,
+        "rd",
+        "a",
+        Some("https://youtu.be/vid12345678?si=x"),
+    );
+    seed(&mut storage, "rd", "b", None);
+    assert_eq!(
+        canonical_of_ext(&storage, "a").as_deref(),
+        Some("https://youtube.com/watch?v=vid12345678")
+    );
+    assert_eq!(canonical_of_ext(&storage, "b"), None);
+    let url: String = storage
+        .conn
+        .query_row("SELECT url FROM items WHERE external_id='a'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(url, "https://youtu.be/vid12345678?si=x");
+}
+
+#[test]
+fn backfill_fills_missing_values_and_is_idempotent() {
+    let mut storage = open();
+    seed(
+        &mut storage,
+        "rd",
+        "a",
+        Some("https://www.example.com/x/?utm_source=q"),
+    );
+    storage
+        .conn
+        .execute("UPDATE items SET canonical_url = NULL", [])
+        .unwrap();
+    let first = storage.backfill_canonical_urls().unwrap();
+    assert_eq!(
+        first,
+        BackfillReport {
+            scanned: 1,
+            updated: 1
+        }
+    );
+    assert_eq!(
+        canonical_of_ext(&storage, "a").as_deref(),
+        Some("https://example.com/x")
+    );
+    let second = storage.backfill_canonical_urls().unwrap();
+    assert_eq!(
+        second,
+        BackfillReport {
+            scanned: 1,
+            updated: 0
+        }
+    );
+}
+
+#[test]
+fn duplicates_group_across_sources_only() {
+    let mut storage = open();
+    seed(
+        &mut storage,
+        "raindrop",
+        "r1",
+        Some("https://youtu.be/vid12345678"),
+    );
+    seed(
+        &mut storage,
+        "youtube",
+        "y1",
+        Some("https://www.youtube.com/watch?v=vid12345678"),
+    );
+    seed(&mut storage, "reddit", "x1", Some("https://example.com/a"));
+    seed(&mut storage, "reddit", "x2", Some("https://example.com/a/"));
+    seed(
+        &mut storage,
+        "raindrop",
+        "r2",
+        Some("https://example.com/other"),
+    );
+    let groups = storage.cross_source_duplicates(10).unwrap();
+    assert_eq!(
+        groups.len(),
+        1,
+        "same-source pair and singletons are not listed"
+    );
+    assert_eq!(
+        groups[0].canonical_url,
+        "https://youtube.com/watch?v=vid12345678"
+    );
+    let sources: Vec<&str> = groups[0].items.iter().map(|i| i.source.as_str()).collect();
+    assert_eq!(sources, ["raindrop", "youtube"]);
+}
+
+#[test]
+fn duplicates_skip_deleted_items_and_respect_limit() {
+    let mut storage = open();
+    seed(&mut storage, "a", "1", Some("https://example.com/p"));
+    seed(&mut storage, "b", "2", Some("https://example.com/p"));
+    seed(&mut storage, "a", "3", Some("https://example.com/q"));
+    seed(&mut storage, "b", "4", Some("https://example.com/q"));
+    assert_eq!(storage.cross_source_duplicates(10).unwrap().len(), 2);
+    assert_eq!(storage.cross_source_duplicates(1).unwrap().len(), 1);
+    storage
+        .conn
+        .execute("UPDATE items SET deleted = 1 WHERE external_id = '2'", [])
+        .unwrap();
+    let groups = storage.cross_source_duplicates(10).unwrap();
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].canonical_url, "https://example.com/q");
+}

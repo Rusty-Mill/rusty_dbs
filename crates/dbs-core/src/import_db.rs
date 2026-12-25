@@ -318,6 +318,35 @@ fn batch(conn: &Connection, what: &str, sql: &str) -> Result<(), DbsError> {
     conn.execute_batch(sql).map_err(|e| sql_err(what, e))
 }
 
+/// Derives `canonical_url` for the just-imported items (the column is not
+/// copied: it is rebuilt from `url` with the live build's rules).
+fn set_canonical_urls(conn: &Connection) -> Result<(), DbsError> {
+    let rows: Vec<(i64, String)> = {
+        let mut stmt = conn
+            .prepare(
+                "SELECT x.id, x.url FROM imp_item t JOIN main.items x ON x.id = t.new_id \
+                 WHERE x.url IS NOT NULL",
+            )
+            .map_err(|e| sql_err("select imported urls", e))?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(|e| sql_err("query imported urls", e))?;
+        rows.collect::<Result<_, _>>()
+            .map_err(|e| sql_err("read imported urls", e))?
+    };
+    for (id, url) in rows {
+        let Some(canonical) = crate::canonical_url::canonical_url(&url) else {
+            continue;
+        };
+        conn.execute(
+            "UPDATE main.items SET canonical_url = ?1 WHERE id = ?2",
+            rusqlite::params![canonical, id],
+        )
+        .map_err(|e| sql_err("write canonical_url", e))?;
+    }
+    Ok(())
+}
+
 fn merge(live: &mut Connection, dry_run: bool, version: i64) -> Result<ImportReport, DbsError> {
     let tx = live
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
@@ -372,6 +401,7 @@ fn merge(live: &mut Connection, dry_run: bool, version: i64) -> Result<ImportRep
         )));
     }
     batch(&tx, "map items", MAP_ITEMS)?;
+    set_canonical_urls(&tx)?;
     let revisions_added = run(&tx, "insert revisions", INSERT_REVISIONS)?;
     let media_added = run(&tx, "insert media", INSERT_MEDIA)?;
     batch(&tx, "cleanup", CLEANUP)?;
@@ -436,9 +466,10 @@ mod tests {
         .unwrap();
         for id in ids {
             conn.execute_batch(&format!(
-                "INSERT INTO items(source_id,external_id,item_kind,title,content_hash,raw_json,
+                "INSERT INTO items(source_id,external_id,item_kind,title,url,content_hash,raw_json,
                     first_seen_at,last_seen_at,last_changed_at,observed_run_id)
-                 VALUES (1,'{id}','link','old {id}','h','{{}}','a','b','c',1);
+                 VALUES (1,'{id}','link','old {id}','https://www.example.com/{id}/?utm_source=x',
+                    'h','{{}}','a','b','c',1);
                  INSERT INTO item_revisions(item_id,revision,content_hash,raw_json,captured_at,
                     captured_run_id,change_kind)
                  VALUES ((SELECT id FROM items WHERE external_id='{id}'),1,'h','{{}}','a',1,'created');
@@ -467,7 +498,7 @@ mod tests {
             let before = std::fs::read(&old).unwrap();
             let mut live = live_db(&dir);
             let r = import_db(&mut live, &old, false).unwrap();
-            assert_eq!(r.source_schema_version, if v1 { 1 } else { 7 });
+            assert_eq!(r.source_schema_version, if v1 { 1 } else { 8 });
             assert_eq!(
                 (
                     r.sources_added,
@@ -479,6 +510,14 @@ mod tests {
                 (1, 1, 2, 2, 2)
             );
             assert_eq!(n(&live, "items"), 2);
+            let canon: i64 = live
+                .query_row(
+                    "SELECT COUNT(*) FROM items WHERE canonical_url = 'https://example.com/' || external_id",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(canon, 2, "imported items get canonical_url");
             let run_ok: i64 = live
                 .query_row(
                     "SELECT COUNT(*) FROM items i JOIN sync_runs r ON r.id=i.observed_run_id",
