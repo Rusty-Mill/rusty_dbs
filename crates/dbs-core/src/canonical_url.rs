@@ -51,9 +51,10 @@ fn is_tracking(key: &str) -> bool {
     key.starts_with("utm_") || TRACKING_PARAMS.contains(&key)
 }
 
-/// Form-encodes `pairs` exactly as the URL standard does, via a scratch URL.
-fn encode_query(pairs: &[(String, String)]) -> String {
-    let mut scratch = Url::parse("https://x/").expect("static URL parses");
+/// Form-encodes `pairs` exactly as the URL standard does, via a copy of `base`.
+fn encode_query(base: &Url, pairs: &[(String, String)]) -> String {
+    let mut scratch = base.clone();
+    scratch.set_query(None);
     scratch.query_pairs_mut().extend_pairs(pairs);
     scratch.query().unwrap_or_default().to_string()
 }
@@ -71,7 +72,7 @@ fn generic(host: &str, url: &Url) -> String {
     out.push_str(url.path().trim_end_matches('/'));
     if !pairs.is_empty() {
         out.push('?');
-        out.push_str(&encode_query(&pairs));
+        out.push_str(&encode_query(url, &pairs));
     }
     out
 }
