@@ -32,8 +32,9 @@ pub fn canonical_url(raw: &str) -> Option<String> {
         return None;
     }
     let host = strip_host_prefix(url.host_str()?);
-    for rule in HOST_RULES {
-        if let Some(found) = rule(&host, &url) {
+    // A non-default port is a different authority: host rules would drop it.
+    if url.port().is_none() {
+        if let Some(found) = HOST_RULES.iter().find_map(|rule| rule(&host, &url)) {
             return Some(found);
         }
     }
@@ -293,6 +294,14 @@ mod tests {
         differ("https://example.com/p?ref=a", "https://example.com/p?ref=b");
         differ("https://example.com/a", "https://example.org/a");
         differ("https://example.com:8080/a", "https://example.com/a");
+        differ(
+            "https://youtube.com:8443/watch?v=abc",
+            "https://youtube.com/watch?v=abc",
+        );
+        differ(
+            "https://reddit.com:8443/comments/abc1",
+            "https://reddit.com/comments/abc1",
+        );
         // A channel page is not a video; it must keep its own identity.
         differ("https://youtube.com/@chan", "https://youtube.com/@other");
         differ("https://blog.example.com/a", "https://example.com/a");
