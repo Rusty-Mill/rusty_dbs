@@ -65,10 +65,12 @@ fn generic(host: &str, url: &Url) -> String {
         .filter(|(k, _)| !is_tracking(k))
         .map(|(k, v)| (k.into_owned(), v.into_owned()))
         .collect();
-    let mut out = format!("https://{host}");
-    if let Some(port) = url.port() {
-        out.push_str(&format!(":{port}"));
-    }
+    // https unless the port is explicit: `http://h:443` and `https://h` are
+    // different authorities, and keeping the scheme makes the output stable.
+    let mut out = match url.port() {
+        Some(port) => format!("{}://{host}:{port}", url.scheme()),
+        None => format!("https://{host}"),
+    };
     out.push_str(url.path().trim_end_matches('/'));
     if !pairs.is_empty() {
         out.push('?');
@@ -246,6 +248,8 @@ mod tests {
             "https://www.Example.com/a/b/?utm_source=x&q=a%20b%26c&q=2#f",
             "http://example.com:8080/p/?a=x%26b%3Dy",
             "https://youtu.be/dQw4w9WgXcQ?si=1",
+            "http://youtube.com:443/watch?v=abc",
+            "https://youtube.com:8443/watch?v=abc",
             "https://old.reddit.com/r/rust/comments/abc123/t/xyz789/?context=3",
             "https://redd.it/abc123",
             "https://m.youtube.com/shorts/dQw4w9WgXcQ",
