@@ -1,0 +1,207 @@
+use super::*;
+use crate::config::load_config;
+use crate::registry::ConnectorRegistry;
+use crate::service::{BackupService, UnimplementedRunner};
+use crate::storage::sqlite_storage::SqliteStorage;
+use crate::storage::{BatchResult, PreparedItem, Storage};
+
+fn tmp(label: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("dbs-targets-{label}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn config(dir: &Path, exports: &str) -> Result<Config, DbsError> {
+    let path = dir.join("dbs.toml");
+    std::fs::write(
+        &path,
+        format!("[dbs]\ndatabase = \"db.sqlite3\"\n{exports}"),
+    )
+    .unwrap();
+    load_config(&path)
+}
+
+fn seeded() -> SqliteStorage {
+    let mut storage = SqliteStorage::open(":memory:").unwrap();
+    storage.migrate().unwrap();
+    let src = storage
+        .upsert_source("raindrop", "raindrop", "raindrop", "{}", 1)
+        .unwrap();
+    let run = storage.begin_run(src.id, "raindrop", "full", None).unwrap();
+    let now = crate::iso_z(jiff::Timestamp::now());
+    let item = PreparedItem {
+        external_id: "e1".into(),
+        item_kind: "bookmark".into(),
+        title: Some("First".into()),
+        url: Some("https://example.com/e1".into()),
+        body: None,
+        tags: vec![],
+        item_created_at: Some(now.clone()),
+        item_updated_at: Some(now),
+        content_hash: "h1".into(),
+        raw_json: "{}".into(),
+        deleted: false,
+        media: vec![],
+    };
+    storage
+        .upsert_items(src.id, run, &[item], false, 0)
+        .unwrap();
+    storage
+        .finish_run(run, "success", &BatchResult::default(), 1, None, None, &[])
+        .unwrap();
+    storage
+}
+
+fn run(cfg: &Config, dir: &Path, only: &[&str]) -> Result<Vec<TargetOutcome>, DbsError> {
+    let mut storage = seeded();
+    let registry = ConnectorRegistry::from_resolved([]);
+    let runner = UnimplementedRunner;
+    let service = BackupService::new(&mut storage, cfg, &registry, &runner);
+    let only: Vec<String> = only.iter().map(|s| s.to_string()).collect();
+    run_targets(
+        &service,
+        cfg,
+        &dir.join(crate::export_cursor::CURSOR_FILENAME),
+        &only,
+    )
+}
+
+fn files(dir: &Path, prefix: &str) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with(prefix))
+        .collect();
+    v.sort();
+    v
+}
+
+#[test]
+fn parses_targets_sorted_with_defaults() {
+    let dir = tmp("parse");
+    let cfg = config(
+        &dir,
+        "[exports.zeta]\nformat='notes'\nout='n'\n[exports.alpha]\nformat='ndjson'\nout='a.ndjson'\nsources=['raindrop']\nincremental=true\n",
+    )
+    .unwrap();
+    let names: Vec<&str> = cfg.exports.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(names, ["alpha", "zeta"]);
+    assert_eq!(cfg.exports[0].sources, ["raindrop"]);
+    assert!(cfg.exports[0].incremental && !cfg.exports[1].incremental);
+    assert_eq!(cfg.exports[1].wiki_grouping, "topic");
+    assert!(config(&dir, "").unwrap().exports.is_empty());
+}
+
+#[test]
+fn rejects_bad_targets_naming_the_target() {
+    let dir = tmp("bad");
+    for (body, needle) in [
+        ("format='ndjson'", "out is required"),
+        ("out='x'", "format is required"),
+        ("format='nope'\nout='x'", "unknown export format"),
+        ("format='ndjson'\nout='x'\ntypo=1", "unknown key"),
+        (
+            "format='notes'\nout='x'\nincremental=true",
+            "file formats only",
+        ),
+        (
+            "format='html'\nout='x'\nincremental=true",
+            "file formats only",
+        ),
+        (
+            "format='wiki-dir'\nout='x'\npassphrase_env='P'",
+            "file formats only",
+        ),
+        (
+            "format='ndjson'\nout='x'\nsources='raindrop'",
+            "array of strings",
+        ),
+    ] {
+        let err = config(&dir, &format!("[exports.t]\n{body}\n"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("[exports.t]") && err.contains(needle),
+            "{body}: {err}"
+        );
+    }
+    let err = config(&dir, "[exports.'a b']\nformat='ndjson'\nout='x'\n").unwrap_err();
+    assert!(err.to_string().contains("name may use only"));
+}
+
+#[test]
+fn one_failing_target_does_not_skip_the_others() {
+    let dir = tmp("isolate");
+    std::fs::write(dir.join("file"), "x").unwrap();
+    // `file/out.json` cannot be created: its parent is a regular file.
+    let cfg = config(
+        &dir,
+        "[exports.a_ok]\nformat='ndjson'\nout='a.ndjson'\n\
+         [exports.b_broken]\nformat='json'\nout='file/out.json'\n\
+         [exports.c_notes]\nformat='notes'\nout='vault'\n",
+    )
+    .unwrap();
+    let out = run(&cfg, &dir, &[]).unwrap();
+    let names: Vec<&str> = out.iter().map(|o| o.name.as_str()).collect();
+    assert_eq!(names, ["a_ok", "b_broken", "c_notes"]);
+    assert_eq!(out[0].result.as_ref().unwrap().item_count, 1);
+    assert!(out[1].result.is_err());
+    assert_eq!(out[2].result.as_ref().unwrap().item_count, 1);
+    assert!(dir.join("a.ndjson").exists());
+    assert!(dir.join("vault/First.md").exists());
+}
+
+#[test]
+fn incremental_target_keeps_its_own_cursor_and_writes_stamped_files() {
+    let dir = tmp("cursor");
+    let cfg = config(
+        &dir,
+        "[exports.inc]\nformat='ndjson'\nout='out/inc.ndjson'\nincremental=true\n\
+         [exports.other]\nformat='ndjson'\nout='out/other.ndjson'\nincremental=true\n",
+    )
+    .unwrap();
+    let cursors = dir.join(crate::export_cursor::CURSOR_FILENAME);
+    let first = run(&cfg, &dir, &["inc"]).unwrap();
+    assert_eq!(first[0].result.as_ref().unwrap().item_count, 1);
+    assert_eq!(
+        files(&dir.join("out"), "inc-").len(),
+        1,
+        "stamped, not inc.ndjson"
+    );
+    assert!(crate::export_cursor::load_cursor(&cursors, "target:inc")
+        .unwrap()
+        .is_some());
+    assert!(
+        crate::export_cursor::load_cursor(&cursors, "target:other")
+            .unwrap()
+            .is_none(),
+        "targets do not share a cursor"
+    );
+    // A cursor in the future means nothing has changed since: an empty delta.
+    let future = crate::minus_secs(jiff::Timestamp::now(), -3600);
+    crate::export_cursor::save_cursor(&cursors, "target:inc", future).unwrap();
+    let again = run(&cfg, &dir, &["inc"]).unwrap();
+    assert_eq!(again[0].result.as_ref().unwrap().item_count, 0);
+    assert_eq!(
+        files(&dir.join("out"), "inc-").len(),
+        2,
+        "each run gets its own file"
+    );
+}
+
+#[test]
+fn only_filters_by_name_and_unknown_name_runs_nothing() {
+    let dir = tmp("only");
+    let cfg = config(
+        &dir,
+        "[exports.a]\nformat='ndjson'\nout='a.ndjson'\n[exports.b]\nformat='ndjson'\nout='b.ndjson'\n",
+    )
+    .unwrap();
+    let out = run(&cfg, &dir, &["b"]).unwrap();
+    assert_eq!(out.len(), 1);
+    assert!(dir.join("b.ndjson").exists() && !dir.join("a.ndjson").exists());
+    let err = run(&cfg, &dir, &["a", "nope"]).unwrap_err().to_string();
+    assert!(err.contains("nope"));
+    assert!(!dir.join("a.ndjson").exists(), "unknown name runs nothing");
+}

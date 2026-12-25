@@ -127,6 +127,30 @@ discovered at runtime (not compiled into `dbs` itself — see
 --workspace` builds all of them alongside `dbs`; `dbs connectors list`
 shows what's discoverable on `PATH`/the configured connectors directory.
 
+## Export targets
+
+Save the exports you run by hand as named targets; `dbs backup --all` runs them after a fully
+successful backup (before the snapshot), and `dbs export-targets [NAME...]` runs them on demand.
+No scheduler: the OS timer that runs the backup runs these too.
+
+```toml
+[exports.vault]
+format = "notes"              # a directory of Markdown notes, incremental on its own state file
+out = "~/vault/dbs"           # relative paths resolve against the config's directory
+sources = ["raindrop"]        # optional filters: sources, types, include_deleted
+
+[exports.changes]
+format = "ndjson"             # any `dbs export` format, or `notes` / `wiki-dir`
+out = "exports/changes.ndjson"
+incremental = true            # only rows changed since this target's last run, to a new
+                              # exports/changes-<UTC stamp>.ndjson each time
+```
+
+Also: `no_raw`, `wiki_grouping`, `passphrase_env` (encrypt; file formats). Each incremental
+target keeps its own cursor (`target:NAME` in `export-cursors.json`). A failing target is
+reported and skipped without stopping the others or the snapshot, and the command exits 1.
+Unknown keys, formats and names are config errors.
+
 ## Disaster recovery
 
 ```toml

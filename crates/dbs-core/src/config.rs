@@ -203,6 +203,8 @@ pub struct Config {
     pub parallel: u32,
     /// Rotated snapshots taken after a successful `backup --all`.
     pub snapshot: crate::snapshot::SnapshotConfig,
+    /// `[exports.NAME]` targets run after `backup --all`, sorted by name.
+    pub exports: Vec<crate::export_targets::ExportTarget>,
     pub sources: HashMap<String, SourceConfig>,
     pub connectors: HashMap<String, ConnectorOverride>,
     /// Extra directory to scan for `dbs-connector-*` binaries (issue
@@ -214,6 +216,11 @@ pub struct Config {
 }
 
 impl Config {
+    /// Resolves a configured path: `~` expanded, relative to the config's directory.
+    pub fn resolve_path(&self, value: &str) -> PathBuf {
+        self.resolve(value)
+    }
+
     fn resolve(&self, value: &str) -> PathBuf {
         let p = PathBuf::from(shellexpand_home(value));
         if p.is_absolute() {
@@ -651,6 +658,7 @@ pub fn load_config(path: &Path) -> Result<Config, DbsError> {
                 .filter(|s| !s.is_empty())
                 .map(String::from),
         },
+        exports: crate::export_targets::parse_targets(&raw)?,
         sources,
         connectors,
         connectors_dir: table_get(&dbs_section, "connectors_dir")

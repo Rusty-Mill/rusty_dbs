@@ -12,6 +12,11 @@ use crate::timeutil::{iso_z, parse_iso};
 
 pub const CURSOR_FILENAME: &str = "export-cursors.json";
 
+/// Overlap between consecutive incremental exports: a cursor trails run
+/// start by this long, because a concurrent backup batch stamps its rows
+/// before it commits. Re-sent rows are idempotent, missed ones are not.
+pub const CURSOR_OVERLAP_SECS: i64 = 300;
+
 fn load_map(path: &Path) -> Result<BTreeMap<String, String>, DbsError> {
     match std::fs::read_to_string(path) {
         Ok(text) => serde_json::from_str(&text)

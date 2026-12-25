@@ -13,9 +13,6 @@ pub(super) fn load_env_secret_store(
     dbs_core::parse_env_file(&dir.join(".env"))
 }
 
-/// Overlap between consecutive incremental exports; see `cmd_export`.
-const CURSOR_OVERLAP_SECS: i64 = 300;
-
 /// Stable cursor key for an output path: absolute, with the parent
 /// directory canonicalized (symlinks resolved) when it exists.
 fn cursor_identity(out: &Path) -> String {
@@ -99,7 +96,10 @@ pub(super) fn cmd_export(
     // Cursor saved only after a successful write. It trails run start by
     // CURSOR_OVERLAP_SECS because a concurrent backup batch stamps its rows
     // before it commits; re-sent rows are idempotent, missed ones are not.
-    let run_start = dbs_core::minus_secs(jiff::Timestamp::now(), CURSOR_OVERLAP_SECS);
+    let run_start = dbs_core::minus_secs(
+        jiff::Timestamp::now(),
+        dbs_core::export_cursor::CURSOR_OVERLAP_SECS,
+    );
     let cursor_path = config_path
         .parent()
         .unwrap_or_else(|| Path::new("."))
@@ -192,6 +192,64 @@ pub(super) fn cmd_export(
     ));
     println!("{line}");
     0
+}
+
+/// Runs `[exports.*]` targets (all when `names` is empty), printing one line
+/// each. Returns 0, or 1 if any target failed: the others still ran.
+pub(super) fn run_export_targets(
+    config_path: &Path,
+    service: &BackupService<'_>,
+    cfg: &dbs_core::config::Config,
+    names: &[String],
+) -> i32 {
+    let cursor_path = config_path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join(dbs_core::export_cursor::CURSOR_FILENAME);
+    let outcomes = match dbs_core::export_targets::run_targets(service, cfg, &cursor_path, names) {
+        Ok(o) => o,
+        Err(e) => return report_config_error(&e),
+    };
+    let mut code = 0;
+    for o in &outcomes {
+        match &o.result {
+            Ok(r) => println!(
+                "Export {}: {} item(s) to {} ({})",
+                o.name,
+                r.item_count,
+                r.path.as_deref().unwrap_or("?"),
+                r.format
+            ),
+            Err(e) => {
+                eprintln!("Export {} failed: {e}", o.name);
+                code = 1;
+            }
+        }
+    }
+    code
+}
+
+/// `dbs export-targets [NAME...]`: run the configured export targets now.
+pub(super) fn cmd_export_targets(config_path: &Path, names: Vec<String>) -> i32 {
+    let cfg = match load_config(config_path) {
+        Ok(cfg) => cfg,
+        Err(e) => return report_config_error(&e),
+    };
+    if cfg.exports.is_empty() {
+        println!("No [exports.NAME] targets configured.");
+        return 0;
+    }
+    let mut storage = match SqliteStorage::open(&cfg.database_location()) {
+        Ok(s) => s,
+        Err(e) => return report_config_error(&e),
+    };
+    if let Err(e) = storage.migrate() {
+        return report_config_error(&e);
+    }
+    let registry = build_registry(&cfg);
+    let runner = SubprocessRunner::new(&cfg);
+    let service = BackupService::new(&mut storage, &cfg, &registry, &runner);
+    run_export_targets(config_path, &service, &cfg, &names)
 }
 
 /// Mirrors the reference's `export-notes` command.

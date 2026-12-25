@@ -39,6 +39,7 @@ pub(super) fn test_config() -> dbs_core::Config {
         canary: Default::default(),
         parallel: 1,
         snapshot: Default::default(),
+        exports: Default::default(),
         sources: std::collections::HashMap::new(),
         connectors: std::collections::HashMap::new(),
         connectors_dir: None,

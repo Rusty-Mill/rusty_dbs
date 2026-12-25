@@ -290,6 +290,12 @@ enum Command {
         #[arg(long)]
         full: bool,
     },
+    /// Run the `[exports.NAME]` targets from the config now (all, or the named ones).
+    #[command(name = "export-targets")]
+    ExportTargets {
+        /// Target names to run; none means every target.
+        names: Vec<String>,
+    },
     /// Show each source's resolved export profile.
     #[command(name = "export-profiles")]
     ExportProfiles {
@@ -742,6 +748,7 @@ fn run() -> i32 {
             since,
             full,
         } => cmd_export_notes(&cli.config, out_dir, source, item_type, since, full),
+        Command::ExportTargets { names } => cmd_export_targets(&cli.config, names),
         Command::ExportProfiles { json_out } => cmd_export_profiles(&cli.config, json_out),
         Command::ExportWiki {
             out_dir,

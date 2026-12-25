@@ -20,6 +20,7 @@ pub mod errors;
 pub mod export;
 pub mod export_cursor;
 pub mod export_profile;
+pub mod export_targets;
 pub mod hashing;
 pub mod http;
 pub mod import_db;

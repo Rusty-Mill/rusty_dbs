@@ -157,6 +157,7 @@ mod tests {
             canary: Default::default(),
             parallel: 1,
             snapshot: Default::default(),
+            exports: Default::default(),
             sources: HashMap::new(),
             connectors: HashMap::new(),
             connectors_dir: None,
