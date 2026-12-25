@@ -1,4 +1,5 @@
 //! `[exports.*]` targets: run after `backup --all` and on demand.
+#![cfg(unix)] // targets refuse to run elsewhere
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // test code
 
 use std::path::{Path, PathBuf};

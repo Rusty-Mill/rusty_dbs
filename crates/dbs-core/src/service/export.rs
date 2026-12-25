@@ -69,6 +69,22 @@ impl<'a> BackupService<'a> {
         path: &Path,
         encrypt_passphrase: Option<&str>,
     ) -> Result<ExportResult, DbsError> {
+        let (mut result, tmp) = self.export_to_temp(query, format, path, encrypt_passphrase)?;
+        tmp.persist(path)
+            .map_err(|e| DbsError::Storage(format!("failed to finalize export file: {e}")))?;
+        result.path = Some(path.display().to_string());
+        Ok(result)
+    }
+
+    /// [`Self::export`] up to publication: the complete, synced output in a
+    /// temp file beside `path`, for the caller to publish or drop.
+    pub(crate) fn export_to_temp(
+        &self,
+        query: &ExportQuery,
+        format: &str,
+        path: &Path,
+        encrypt_passphrase: Option<&str>,
+    ) -> Result<(ExportResult, TmpFile), DbsError> {
         let exporter = get_exporter(format)?;
         let source = self.build_export_source(query)?;
 
@@ -79,13 +95,10 @@ impl<'a> BackupService<'a> {
                 })?;
             }
         }
-        let tmp = TmpFile::beside(path);
-        let tmp_path = &tmp.0;
+        let (tmp, file) = TmpFile::create(path)
+            .map_err(|e| DbsError::Storage(format!("failed to create export temp file: {e}")))?;
 
-        let mut result = {
-            let file = std::fs::File::create(tmp_path).map_err(|e| {
-                DbsError::Storage(format!("failed to create export temp file: {e}"))
-            })?;
+        let result = {
             match encrypt_passphrase {
                 Some(passphrase) => {
                     let mut writer = EncryptingWriter::new(file, passphrase)?;
@@ -112,10 +125,7 @@ impl<'a> BackupService<'a> {
                 }
             }
         };
-        std::fs::rename(tmp_path, path)
-            .map_err(|e| DbsError::Storage(format!("failed to finalize export file: {e}")))?;
-        result.path = Some(path.display().to_string());
-        Ok(result)
+        Ok((result, tmp))
     }
 
     /// Eagerly collects `query`'s matching rows from storage into an

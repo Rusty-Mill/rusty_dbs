@@ -117,19 +117,6 @@ fn load_state(out_dir: &Path) -> Map<String, Value> {
     }
 }
 
-fn save_state(out_dir: &Path, state: &Map<String, Value>) -> Result<(), DbsError> {
-    let path = out_dir.join(STATE_FILENAME);
-    let tmp = TmpFile::beside(&path);
-    // `serde_json::Map` is `BTreeMap`-backed by default (no
-    // `preserve_order` feature), so `to_string_pretty` already emits
-    // sorted keys — matches the reference's `sort_keys=True`.
-    let text = serde_json::to_string_pretty(state)
-        .map_err(|e| DbsError::Storage(format!("failed to encode export state: {e}")))?;
-    std::fs::write(&tmp.0, text).map_err(io_err)?;
-    std::fs::rename(&tmp.0, &path).map_err(io_err)?;
-    Ok(())
-}
-
 /// Picks this run's on-disk filename for one note, stable across runs.
 ///
 /// A known identity always reuses its previously assigned filename. A
@@ -166,18 +153,36 @@ fn resolve_filename(
 }
 
 fn write_atomically(dest: &Path, bytes: &[u8]) -> Result<(), DbsError> {
-    let tmp = TmpFile::beside(dest);
-    std::fs::write(&tmp.0, bytes).map_err(io_err)?;
-    std::fs::rename(&tmp.0, dest).map_err(io_err)?;
-    Ok(())
+    TmpFile::write(dest, bytes)
+        .and_then(|tmp| tmp.persist(dest))
+        .map_err(io_err)
 }
 
-fn temp_zip_path(label: &str) -> std::path::PathBuf {
-    std::env::temp_dir().join(format!(
-        "dbs-{label}-{}-{}",
-        std::process::id(),
-        Timestamp::now().as_nanosecond()
-    ))
+/// A temp-directory zip of `query` in `format`, removed when dropped.
+fn temp_zip(
+    service: &BackupService,
+    query: &ExportQuery,
+    format: &str,
+) -> Result<(ExportResult, TmpFile), DbsError> {
+    let base = std::env::temp_dir().join(format!("dbs-{format}-export"));
+    service.export_to_temp(query, format, &base, None)
+}
+
+/// `(file name, contents)` in write order.
+type Files = Vec<(String, Vec<u8>)>;
+
+/// What a directory export would write, computed before any file in
+/// `out_dir` is touched.
+pub(crate) struct DirExport {
+    pub(crate) files: Files,
+    pub(crate) result: ExportResult,
+}
+
+fn write_all(out_dir: &Path, export: DirExport) -> Result<ExportResult, DbsError> {
+    for (name, bytes) in &export.files {
+        write_atomically(&out_dir.join(name), bytes)?;
+    }
+    Ok(export.result)
 }
 
 /// Writes one Markdown note per live item into `out_dir` (unzipped).
@@ -198,6 +203,19 @@ pub fn export_notes(
     since: Option<Timestamp>,
     incremental: bool,
 ) -> Result<ExportResult, DbsError> {
+    let export = render_notes(service, out_dir, sources, item_types, since, incremental)?;
+    write_all(out_dir, export)
+}
+
+/// [`export_notes`] without the writes; the state file is the last entry.
+pub(crate) fn render_notes(
+    service: &BackupService,
+    out_dir: &Path,
+    sources: Option<&[String]>,
+    item_types: Option<&[String]>,
+    since: Option<Timestamp>,
+    incremental: bool,
+) -> Result<DirExport, DbsError> {
     std::fs::create_dir_all(out_dir)
         .map_err(|e| DbsError::Storage(format!("failed to create export directory: {e}")))?;
     let state = load_state(out_dir);
@@ -245,39 +263,34 @@ pub fn export_notes(
     // map so an item matched by both queries is written exactly once.
     let mut notes_by_identity: HashMap<String, (String, String, Option<String>)> = HashMap::new();
     for query in &queries {
-        let tmp_zip = temp_zip_path("notes-export");
-        let write_result = service.export(query, "obsidian", &tmp_zip, None);
-        let read_result = write_result.and_then(|_| {
-            let file = std::fs::File::open(&tmp_zip).map_err(io_err)?;
-            let mut archive = zip::ZipArchive::new(file).map_err(zip_err)?;
-            let names: Vec<String> = archive
-                .file_names()
-                .map(|n| n.map(|n| n.into_owned()))
-                .collect::<Result<_, _>>()
-                .map_err(zip_err)?;
-            for name in names {
-                if !(name.starts_with("notes/") && name.ends_with(".md")) {
-                    continue; // media/ and manifest.json aren't notes
-                }
-                let mut entry = archive.by_name(&name).map_err(zip_err)?;
-                let mut text = String::new();
-                entry.read_to_string(&mut text).map_err(io_err)?;
-                drop(entry);
-                let (source_name, external_id) = parse_identity(&text);
-                let identity_key = format!(
-                    "{}|{}",
-                    source_name.as_deref().unwrap_or("None"),
-                    external_id.as_deref().unwrap_or("None")
-                );
-                let zip_basename = name.rsplit('/').next().unwrap_or(name.as_str()).to_string();
-                notes_by_identity.insert(identity_key, (text, zip_basename, external_id));
+        let (_, tmp_zip) = temp_zip(service, query, "obsidian")?;
+        let file = std::fs::File::open(tmp_zip.path()).map_err(io_err)?;
+        let mut archive = zip::ZipArchive::new(file).map_err(zip_err)?;
+        let names: Vec<String> = archive
+            .file_names()
+            .map(|n| n.map(|n| n.into_owned()))
+            .collect::<Result<_, _>>()
+            .map_err(zip_err)?;
+        for name in names {
+            if !(name.starts_with("notes/") && name.ends_with(".md")) {
+                continue; // media/ and manifest.json aren't notes
             }
-            Ok(())
-        });
-        let _ = std::fs::remove_file(&tmp_zip);
-        read_result?;
+            let mut entry = archive.by_name(&name).map_err(zip_err)?;
+            let mut text = String::new();
+            entry.read_to_string(&mut text).map_err(io_err)?;
+            drop(entry);
+            let (source_name, external_id) = parse_identity(&text);
+            let identity_key = format!(
+                "{}|{}",
+                source_name.as_deref().unwrap_or("None"),
+                external_id.as_deref().unwrap_or("None")
+            );
+            let zip_basename = name.rsplit('/').next().unwrap_or(name.as_str()).to_string();
+            notes_by_identity.insert(identity_key, (text, zip_basename, external_id));
+        }
     }
 
+    let mut files = Vec::new();
     let mut written: u64 = 0;
     let mut taken: HashSet<String> = filenames.values().cloned().collect();
     for (identity_key, (text, zip_basename, external_id)) in &notes_by_identity {
@@ -290,7 +303,7 @@ pub fn export_notes(
         );
         filenames.insert(identity_key.clone(), filename.clone());
         taken.insert(filename.clone());
-        write_atomically(&out_dir.join(&filename), text.as_bytes())?;
+        files.push((filename, text.clone().into_bytes()));
         written += 1;
     }
 
@@ -305,7 +318,12 @@ pub fn export_notes(
                 .collect(),
         ),
     );
-    save_state(out_dir, &new_state)?;
+    // `serde_json::Map` is `BTreeMap`-backed by default (no
+    // `preserve_order` feature), so `to_string_pretty` already emits
+    // sorted keys — matches the reference's `sort_keys=True`.
+    let text = serde_json::to_string_pretty(&new_state)
+        .map_err(|e| DbsError::Storage(format!("failed to encode export state: {e}")))?;
+    files.push((STATE_FILENAME.to_string(), text.into_bytes()));
 
     let mut extra = HashMap::new();
     extra.insert(
@@ -316,13 +334,14 @@ pub fn export_notes(
             .unwrap_or(Value::Null),
     );
 
-    Ok(ExportResult {
+    let result = ExportResult {
         format: "obsidian-notes".to_string(),
         item_count: written,
         path: Some(out_dir.display().to_string()),
         extra,
         ..Default::default()
-    })
+    };
+    Ok(DirExport { files, result })
 }
 
 /// Writes the `wiki` export's pages loose into `out_dir` (unzipped).
@@ -345,6 +364,19 @@ pub fn export_wiki_dir(
     since: Option<Timestamp>,
     grouping: &str,
 ) -> Result<ExportResult, DbsError> {
+    let export = render_wiki_dir(service, out_dir, sources, item_types, since, grouping)?;
+    write_all(out_dir, export)
+}
+
+/// [`export_wiki_dir`] without the writes.
+pub(crate) fn render_wiki_dir(
+    service: &BackupService,
+    out_dir: &Path,
+    sources: Option<&[String]>,
+    item_types: Option<&[String]>,
+    since: Option<Timestamp>,
+    grouping: &str,
+) -> Result<DirExport, DbsError> {
     std::fs::create_dir_all(out_dir)
         .map_err(|e| DbsError::Storage(format!("failed to create export directory: {e}")))?;
 
@@ -364,34 +396,29 @@ pub fn export_wiki_dir(
         ..ExportQuery::default()
     };
 
-    let tmp_zip = temp_zip_path("wiki-dir");
-    let outcome = (|| -> Result<(ExportResult, u64, u64), DbsError> {
-        let export_result = service.export(&query, "wiki", &tmp_zip, None)?;
-        let (pages, files) = unpack_wiki_zip(&tmp_zip, out_dir)?;
-        Ok((export_result, pages, files))
-    })();
-    let _ = std::fs::remove_file(&tmp_zip);
-    let (result, pages, files) = outcome?;
-
+    let (result, tmp_zip) = temp_zip(service, &query, "wiki")?;
+    let (pages, files) = unpack_wiki_zip(tmp_zip.path())?;
     let mut extra = HashMap::new();
     extra.insert("pages".to_string(), Value::from(pages));
-    extra.insert("files".to_string(), Value::from(files));
+    extra.insert("files".to_string(), Value::from(files.len()));
     extra.insert("grouping".to_string(), Value::String(grouping.to_string()));
     extra.insert(
         "since".to_string(),
         since.map(iso_z).map(Value::String).unwrap_or(Value::Null),
     );
 
-    Ok(ExportResult {
+    let result = ExportResult {
         format: "wiki-dir".to_string(),
         item_count: result.item_count,
         path: Some(out_dir.display().to_string()),
         extra,
         ..Default::default()
-    })
+    };
+    Ok(DirExport { files, result })
 }
 
-fn unpack_wiki_zip(tmp_zip: &Path, out_dir: &Path) -> Result<(u64, u64), DbsError> {
+/// The page count and the files of a `wiki` zip.
+fn unpack_wiki_zip(tmp_zip: &Path) -> Result<(u64, Files), DbsError> {
     let file = std::fs::File::open(tmp_zip).map_err(io_err)?;
     let mut archive = zip::ZipArchive::new(file).map_err(zip_err)?;
     let names: Vec<String> = archive
@@ -401,7 +428,7 @@ fn unpack_wiki_zip(tmp_zip: &Path, out_dir: &Path) -> Result<(u64, u64), DbsErro
         .map_err(zip_err)?;
 
     let mut pages: u64 = 0;
-    let mut files: u64 = 0;
+    let mut files = Vec::new();
     for name in names {
         let is_page = name.starts_with("pages/") && name.ends_with(".md");
         if !(is_page || name == "index.md") {
@@ -412,8 +439,7 @@ fn unpack_wiki_zip(tmp_zip: &Path, out_dir: &Path) -> Result<(u64, u64), DbsErro
         entry.read_to_end(&mut bytes).map_err(io_err)?;
         drop(entry);
         let basename = name.rsplit('/').next().unwrap_or(name.as_str());
-        write_atomically(&out_dir.join(basename), &bytes)?;
-        files += 1;
+        files.push((basename.to_string(), bytes));
         if is_page {
             pages += 1;
         }

@@ -2,7 +2,10 @@
 //! successful `backup --all` or on demand with `dbs export-targets`.
 //!
 //! A target is a saved `dbs export` / `export-notes` / `export-wiki` call:
-//! a format, an output path and filters. Each file-format target keeps its
+//! a format, an output path and filters. Targets run unattended, so they only
+//! replace files they wrote themselves (see `publish`), and they are Unix
+//! only: progress is kept only once the output is durable, which needs a
+//! directory sync. Each file-format target keeps its
 //! own cursor (`target:NAME` in `export-cursors.json`), and one target
 //! failing never stops the others. There is no scheduler: the OS timer that
 //! runs `backup --all` runs these too.
@@ -18,6 +21,8 @@
 //! out = "exports/bookmarks.html"
 //! ```
 
+mod publish;
+
 use std::path::{Component, Path, PathBuf};
 
 use toml::Value;
@@ -25,8 +30,10 @@ use toml::Value;
 use crate::config::Config;
 use crate::errors::DbsError;
 use crate::export::{get_exporter, is_snapshot_format, ExportResult};
+use crate::export_cursor::{lock, lock_path};
 use crate::service::BackupService;
 use crate::storage::ExportQuery;
+use crate::tmp_file::{sync_parent, TmpFile};
 
 /// Directory formats handled outside the `Exporter` trait.
 const DIR_FORMATS: &[&str] = &["notes", "wiki-dir"];
@@ -194,36 +201,24 @@ fn stamped(out: &Path, now: jiff::Timestamp, n: u32) -> PathBuf {
     out.with_file_name(name)
 }
 
-/// Claims an unused stamped name by creating it empty (exclusive create), so
-/// no other target or run can publish a delta to the same file.
-fn reserve(out: &Path, now: jiff::Timestamp) -> Result<PathBuf, DbsError> {
+/// Publishes a complete delta at an unused stamped name, never replacing a
+/// file, and makes the name durable.
+fn publish_delta(tmp: &TmpFile, out: &Path, now: jiff::Timestamp) -> Result<PathBuf, DbsError> {
+    let failed = |path: &Path, e: std::io::Error| {
+        DbsError::Storage(format!("failed to publish {}: {e}", path.display()))
+    };
     let mut n = 0;
     loop {
         let path = stamped(out, now, n);
-        match std::fs::File::create_new(&path) {
-            Ok(_) => return Ok(path),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < 1000 => n += 1,
-            Err(e) => {
-                return Err(DbsError::Storage(format!(
-                    "failed to create {}: {e}",
-                    path.display()
-                )))
+        match tmp.persist_new(&path) {
+            Ok(()) => {
+                sync_parent(&path).map_err(|e| failed(&path, e))?;
+                return Ok(path);
             }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < 1000 => n += 1,
+            Err(e) => return Err(failed(&path, e)),
         }
     }
-}
-
-/// Makes a rename in `path`'s directory durable.
-fn sync_parent(path: &Path) -> Result<(), DbsError> {
-    #[cfg(unix)]
-    if let Some(dir) = path.parent() {
-        std::fs::File::open(dir)
-            .and_then(|d| d.sync_all())
-            .map_err(|e| DbsError::Storage(format!("failed to sync {}: {e}", dir.display())))?;
-    }
-    #[cfg(not(unix))]
-    let _ = path;
-    Ok(())
 }
 
 /// `path` with symlinks and `..` resolved; a missing file resolves its parent.
@@ -259,14 +254,18 @@ fn same_file(a: &Path, b: &Path) -> bool {
             .eq_ignore_ascii_case(b.file_name().unwrap_or_default())
 }
 
-/// Rejects an `out` that names a file dbs itself depends on.
-fn check_out(cfg: &Config, cursor_path: &Path, name: &str, out: &Path) -> Result<(), DbsError> {
-    // Created first so `missing/../dbs.toml` resolves like the write would.
-    if let Some(dir) = out.parent() {
-        std::fs::create_dir_all(dir)
-            .map_err(|e| DbsError::Storage(format!("failed to create export directory: {e}")))?;
-    }
-    let mut protected = vec![cfg.env_file_path(), cursor_path.to_path_buf()];
+/// Files dbs depends on, which no target may write.
+fn protected_files(cfg: &Config, cursor_path: &Path) -> Vec<PathBuf> {
+    let lock = lock_path(cursor_path);
+    let mut journal = lock.clone().into_os_string();
+    journal.push("-journal");
+    let mut protected = vec![
+        cfg.env_file_path(),
+        cursor_path.to_path_buf(),
+        lock,
+        journal.into(),
+        publish::record_path(cursor_path),
+    ];
     protected.extend(cfg.source_path.clone());
     if cfg.database != ":memory:" {
         let db = cfg.database_path();
@@ -276,6 +275,10 @@ fn check_out(cfg: &Config, cursor_path: &Path, name: &str, out: &Path) -> Result
             protected.push(p.into());
         }
     }
+    protected
+}
+
+fn check_protected(protected: &[PathBuf], name: &str, out: &Path) -> Result<(), DbsError> {
     match protected.iter().find(|p| same_file(out, p)) {
         Some(p) => Err(bad(
             name,
@@ -338,29 +341,48 @@ fn run_one(
     t: &ExportTarget,
 ) -> Result<ExportResult, DbsError> {
     let out = cfg.resolve_path(&t.out);
-    check_out(cfg, cursor_path, &t.name, &out)?;
-    match t.format.as_str() {
-        "notes" => {
-            return crate::export_notes(
+    // Created first so `missing/../dbs.toml` resolves like the write would.
+    if let Some(dir) = out.parent() {
+        std::fs::create_dir_all(dir)
+            .map_err(|e| DbsError::Storage(format!("failed to create export directory: {e}")))?;
+    }
+    let protected = protected_files(cfg, cursor_path);
+    check_protected(&protected, &t.name, &out)?;
+    let publisher = publish::Publisher {
+        target: &t.name,
+        cursor_path,
+        protected: &protected,
+    };
+    if t.is_dir() {
+        // Held from the state read to the last write.
+        let _lock = lock(cursor_path)?;
+        let (sources, types) = (opt(&t.sources), opt(&t.types));
+        let export = if t.format == "notes" {
+            crate::notes_export::render_notes(
                 service,
                 &out,
-                opt(&t.sources).as_deref(),
-                opt(&t.types).as_deref(),
+                sources.as_deref(),
+                types.as_deref(),
                 None,
                 true,
-            )
-        }
-        "wiki-dir" => {
-            return crate::notes_export::export_wiki_dir(
+            )?
+        } else {
+            crate::notes_export::render_wiki_dir(
                 service,
                 &out,
-                opt(&t.sources).as_deref(),
-                opt(&t.types).as_deref(),
+                sources.as_deref(),
+                types.as_deref(),
                 None,
                 &t.wiki_grouping,
-            )
-        }
-        _ => {}
+            )?
+        };
+        let staged = export
+            .files
+            .iter()
+            .map(|(name, bytes)| publisher.stage(&out, name, bytes))
+            .collect::<Result<_, _>>()?;
+        publisher.publish(staged)?;
+        return Ok(export.result);
     }
     let now = jiff::Timestamp::now();
     let cursor_key = format!("target:{}", t.name);
@@ -385,30 +407,35 @@ fn run_one(
         }
         None => None,
     };
-    let path = if t.incremental {
-        reserve(&out, now)?
+    // A replacing export holds the lock from its read, so an older one cannot
+    // finish last. Deltas never replace; only their cursor save locks.
+    let held = if t.incremental {
+        None
     } else {
-        out
+        Some(lock(cursor_path)?)
     };
     // The cursor trails run start: a concurrent backup stamps rows before it commits.
     let run_start = crate::minus_secs(now, crate::export_cursor::CURSOR_OVERLAP_SECS);
-    let result = service.export(&query, &t.format, &path, passphrase.as_deref());
-    if t.incremental && result.is_err() {
-        // Drop the empty reservation.
-        let _ = std::fs::remove_file(&path);
+    let (mut result, tmp) =
+        service.export_to_temp(&query, &t.format, &out, passphrase.as_deref())?;
+    if held.is_some() {
+        publisher.publish(vec![(out.clone(), tmp)])?;
+        result.path = Some(out.display().to_string());
+        return Ok(result);
     }
-    let result = result?;
-    if t.incremental {
-        sync_parent(&path)?;
-        crate::export_cursor::save_cursor(cursor_path, &cursor_key, run_start)?;
+    // Nothing changed: no file. Any failure returns before the cursor moves.
+    if result.item_count > 0 {
+        let path = publish_delta(&tmp, &out, now)?;
+        result.path = Some(path.display().to_string());
     }
+    crate::export_cursor::save_cursor(cursor_path, &cursor_key, run_start)?;
     Ok(result)
 }
 
 /// Runs the named targets (all when `only` is empty), in name order. A
 /// failing target is reported in its outcome and the rest still run. An
 /// unknown name, or two configured targets with the same `out`, is a config
-/// error and runs nothing.
+/// error and runs nothing, as is running on a platform other than Unix.
 pub fn run_targets(
     service: &BackupService,
     cfg: &Config,
@@ -423,6 +450,11 @@ pub fn run_targets(
             "no export target named {missing:?}"
         )));
     }
+    if !cfg!(unix) && !cfg.exports.is_empty() {
+        return Err(DbsError::Config(
+            "export targets are supported on Unix only; use `dbs export` here".into(),
+        ));
+    }
     check_distinct_outs(cfg)?;
     Ok(cfg
         .exports
@@ -436,4 +468,5 @@ pub fn run_targets(
 }
 
 #[cfg(test)]
+#[cfg(unix)]
 mod tests;

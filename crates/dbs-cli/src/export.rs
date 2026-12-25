@@ -213,6 +213,7 @@ pub(super) fn run_export_targets(
     let mut code = 0;
     for o in &outcomes {
         match &o.result {
+            Ok(r) if r.path.is_none() => println!("Export {}: nothing new", o.name),
             Ok(r) => println!(
                 "Export {}: {} item(s) to {} ({})",
                 o.name,
