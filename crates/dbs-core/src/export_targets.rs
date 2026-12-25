@@ -5,8 +5,11 @@
 //! a format, an output path and filters. Targets run unattended, so they
 //! never replace or delete a file: each run publishes new output under a
 //! timestamped name (`stem-STAMP.ext`, or a subdirectory `out/STAMP` for
-//! `notes`/`wiki-dir`), complete or not at all. They are Unix only: progress
-//! is kept only once the output is durable, which needs a directory sync.
+//! `notes`/`wiki-dir`). A file appears complete or not at all. A directory's
+//! name is claimed empty before its contents are renamed over it, so readers
+//! must skip a stamped directory that lacks [`COMPLETE_MARKER`]. Targets are
+//! Unix only: progress is kept only once the output is durable, which needs a
+//! directory sync.
 //! Incremental targets keep a cursor in `export-cursors.json`, and one target
 //! failing never stops the others. There is no scheduler: the OS timer that
 //! runs `backup --all` runs these too.
@@ -38,6 +41,9 @@ use crate::tmp_file::{sync_dir, sync_parent, TmpDir, TmpFile};
 
 /// Directory formats handled outside the `Exporter` trait.
 const DIR_FORMATS: &[&str] = &["notes", "wiki-dir"];
+/// Empty file in every published `notes`/`wiki-dir` directory. It arrives in
+/// the same rename as the contents, so its presence means they are all there.
+const COMPLETE_MARKER: &str = ".dbs-complete";
 const KEYS: &[&str] = &[
     "format",
     "out",
@@ -236,12 +242,27 @@ fn publish_file(tmp: &TmpFile, out: &Path, now: Timestamp) -> Result<PathBuf, Db
     Ok(path)
 }
 
+#[cfg(all(test, unix))]
+thread_local! {
+    /// Runs once between claiming a directory name and filling it.
+    static AFTER_CLAIM: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
+}
+
 /// Publishes a complete staging directory as a new `out/STAMP`: the name is
-/// claimed with `mkdir` (which never replaces), then the staging directory is
-/// renamed over that empty claim, which fails if anything was put in it.
+/// claimed with `mkdir` (which never replaces), then the staging directory,
+/// marked with [`COMPLETE_MARKER`], is renamed over that empty claim, which
+/// fails if anything was put in it. An interruption in between leaves the
+/// claim empty, hence unmarked.
 fn publish_dir(staging: TmpDir, out: &Path, now: Timestamp) -> Result<PathBuf, DbsError> {
-    sync_dir(staging.path()).map_err(|e| publish_failed(out, e))?;
+    std::fs::File::create(staging.path().join(COMPLETE_MARKER))
+        .and_then(|marker| marker.sync_all())
+        .and_then(|()| sync_dir(staging.path()))
+        .map_err(|e| publish_failed(out, e))?;
     let path = claim_new(|n| out.join(stamp(now, n)), |p| std::fs::create_dir(p))?;
+    #[cfg(all(test, unix))]
+    if let Some(hook) = AFTER_CLAIM.take() {
+        hook(&path);
+    }
     if let Err(e) = staging.persist(&path) {
         let _ = std::fs::remove_dir(&path); // only if still empty
         return Err(publish_failed(&path, e));

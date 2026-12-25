@@ -150,9 +150,14 @@ Also: `include_deleted`, `no_raw`, `wiki_grouping`, `passphrase_env` (encrypt; f
 **A target never replaces or deletes a file.** Every run publishes new output under a UTC
 timestamp: `out`'s name with the stamp added for file formats, a new subdirectory of `out` for
 `notes` and `wiki-dir`. Files already there (yours, or from earlier runs) are not touched, so you
-can edit them freely, and you prune old output yourself. Output appears under its final name only
-once complete; a crash can leave a hidden `.partial-*` directory, a `*.tmp` file or an empty
-stamped directory behind.
+can edit them freely, and you prune old output yourself.
+
+A file appears under its final name only once complete. A directory does not: its stamped name is
+created empty first, then the contents are moved onto it in one rename, together with an empty
+`.dbs-complete` file. **Anything reading `notes`/`wiki-dir` output must skip stamped directories
+that lack `.dbs-complete`** (and hidden `.partial-*` ones). Do not treat a directory's appearance
+as completion. A crash can leave a `.partial-*` directory, a `*.tmp` file or an empty stamped
+directory behind; the cursor has not moved then, so the next run exports those changes again.
 
 `notes` and `incremental = true` targets write only what changed since their last run (the first
 run: everything), and nothing when nothing changed; deleted items are included, flagged. The

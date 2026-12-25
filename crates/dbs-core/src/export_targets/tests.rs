@@ -203,7 +203,7 @@ fn one_failing_target_does_not_skip_the_others() {
     assert_eq!(out[2].result.as_ref().unwrap().item_count, 1);
     assert_eq!(files(&dir, "a-").len(), 1);
     let notes = PathBuf::from(out[2].result.as_ref().unwrap().path.clone().unwrap());
-    assert_eq!(files(&notes, ""), ["First.md"]);
+    assert_eq!(files(&notes, ""), [COMPLETE_MARKER, "First.md"]);
 }
 
 fn cursors(dir: &Path) -> std::collections::BTreeMap<String, String> {
@@ -350,8 +350,37 @@ fn same_stamp_publications_get_new_names_and_replace_nothing() {
     let published = publish_dir(staging, &dir, now).unwrap();
     assert_eq!(published, dir.join(stamp(now, 1)));
     assert!(files(&dir.join(stamp(now, 0)), "").is_empty());
-    assert_eq!(files(&published, ""), ["n.md"]);
+    assert_eq!(files(&published, ""), [COMPLETE_MARKER, "n.md"]);
     assert!(files(&dir, ".partial").is_empty());
+}
+
+#[test]
+fn an_interrupted_directory_publication_is_unmarked_and_keeps_the_cursor() {
+    let dir = tmp("interrupted");
+    let cfg = config(&dir, "[exports.v]\nformat='notes'\nout='vault'\n").unwrap();
+    let (vault, cursor) = (
+        dir.join("vault"),
+        dir.join(crate::export_cursor::CURSOR_FILENAME),
+    );
+    // Dies with the name claimed and the contents still in staging.
+    AFTER_CLAIM.set(Some(|claimed| {
+        assert!(files(claimed, "").is_empty(), "no marker, no notes");
+        panic!("interrupted");
+    }));
+    let died = std::panic::catch_unwind(|| run(&cfg, &[])).unwrap_err();
+    assert_eq!(died.downcast_ref::<&str>(), Some(&"interrupted"));
+    let claim = files(&vault, "");
+    assert_eq!(claim.len(), 1);
+    assert!(files(&vault.join(&claim[0]), "").is_empty());
+    assert!(!cursor.exists());
+
+    // The next run sends the same rows under a new name.
+    let done = run(&cfg, &[]).unwrap().remove(0).result.unwrap();
+    let published = PathBuf::from(done.path.unwrap());
+    assert_ne!(published, vault.join(&claim[0]));
+    assert_eq!(files(&published, ""), [COMPLETE_MARKER, "First.md"]);
+    assert!(files(&vault.join(&claim[0]), "").is_empty());
+    assert!(cursor.exists());
 }
 
 #[test]
