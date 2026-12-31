@@ -3,12 +3,13 @@
 All notable changes to this repo are documented here.
 Format: Added / Changed / Deprecated / Removed / Fixed / Security, newest first.
 
-This is a high-level, human-facing summary. For the detailed narrative of
-individual PRs (rationale, alternatives considered, exact diffs), see
-[RELEASE_NOTES.md](./RELEASE_NOTES.md). No versioned release has been cut
-yet, so everything so far is under Unreleased.
+See the [archived release notes](docs/history/release-notes.md) for earlier implementation details.
 
 ## [Unreleased]
+
+### Documentation and setup
+
+- Consolidated first-run instructions, inventoried connector binaries, and separated operator guides from port history. Updated installer and help links for Rusty-Mill and expanded local data ignore rules.
 
 ### Added
 

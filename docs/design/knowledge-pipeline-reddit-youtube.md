@@ -1,6 +1,6 @@
 # Knowledge pipeline: Reddit and YouTube sources (design)
 
-Mill Board #1313, child of #763. Design only: nothing here is built yet.
+Mill Board #1313, child of #763. Historical proposal. For implemented behavior, see the [pipeline guide](../guides/pipeline.md).
 Written 2026-11-30 against `main` at c622698.
 
 The Raindrop path (`dbs-pipeline`, `dbs-clip`; #1306, #1308) turns a

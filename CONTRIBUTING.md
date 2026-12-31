@@ -12,16 +12,35 @@
    non-obvious decision.
 3. Add tests for non-trivial logic — happy path and at least one failure/boundary case.
    Spikes/prototypes are exempt but should say so in the PR.
-4. Add or update docstrings on any public surface you touched.
+4. Add or update Rust documentation comments on any public surface you touched.
 5. Open a PR — pick the template that matches (feature / bug fix / docs / chore).
 
+## Local checks
+
+Use current stable Rust with Clippy and rustfmt. The workspace declares Rust 1.88 as its minimum. For a focused check run `cargo test -p dbs-core --lib templates`. Linux CI runs cargo-deny and these checks from the root. Build the binaries before discovery tests.
+
+```bash
+cargo fmt --all -- --check
+cargo clippy --all-targets -- -D warnings
+cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo build --workspace --all-features
+for b in target/debug/dbs-connector-*; do
+  case "$b" in *.d) continue;; esac
+  ./target/debug/dbs connectors check "$b" || exit 1
+done
+cargo test
+cargo test --workspace --all-features
+```
+
+Windows CI separately checks that import-db refuses to write. See [adding a connector](docs/development/adding-a-connector.md) and [release checks](docs/development/releasing.md).
+
 ## Code style
-- Explicit over implicit; type hints/annotations always.
+- Explicit over implicit; use clear types at public boundaries.
 - Flat control flow — guard clauses, early returns, avoid >3 levels of nesting.
 - Short, single-purpose functions.
 - Minimal dependencies — justify any new third-party one in the PR description.
 - Never commit or log secrets/credentials. Validate external input at the boundary.
-- Never silently swallow exceptions — handle, propagate with context, or log.
+- Propagate Result errors with context. Follow workspace Clippy rules for unwrap, expect and panic.
 
 ## Review & merge
 - Every change lands through a PR — no direct pushes to the default branch.

@@ -3,7 +3,7 @@
 # Usage: install.sh [version]   (default: latest)   DBS_BIN_DIR overrides ~/.local/bin
 set -eu
 
-repo="baileyrd/rusty_dbs"
+repo="Rusty-Mill/rusty_dbs"
 bin_dir="${DBS_BIN_DIR:-$HOME/.local/bin}"
 
 case "$(uname -s)-$(uname -m)" in

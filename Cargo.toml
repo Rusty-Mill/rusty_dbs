@@ -30,7 +30,7 @@ members = [
 ]
 
 # Backup path only: what plain `cargo build/test/clippy` covers. Every other
-# member still builds with `--workspace` (or `-p <crate>`); see README "Cargo features".
+# member still builds with `--workspace` (or `-p <crate>`); see docs/reference/compatibility.md.
 default-members = [
     "crates/dbs-core",
     "crates/dbs-connector-support",
@@ -46,7 +46,7 @@ edition = "2021"
 rust-version = "1.88"
 license = "UNLICENSED"
 publish = false
-repository = "https://github.com/baileyrd/rusty_dbs"
+repository = "https://github.com/Rusty-Mill/rusty_dbs"
 
 [workspace.lints.clippy]
 unwrap_used = "deny"

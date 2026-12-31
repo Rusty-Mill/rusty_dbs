@@ -1659,7 +1659,7 @@ const SESSION_HELP = {
   ],
 };
 // No prebuilt binaries are published yet, so the link goes to the install docs.
-const CLI_DOCS = "https://github.com/baileyrd/rusty_dbs#install-the-dbs-cli";
+const CLI_DOCS = "https://github.com/Rusty-Mill/rusty_dbs#install-the-dbs-cli";
 const cliLink = () => el("a", { href: CLI_DOCS, target: "_blank", rel: "noopener noreferrer", textContent: "Get the dbs CLI" });
 // A site may challenge a headless browser running on a server; the steps above
 // capture the session in a dedicated profile on a desktop instead.
