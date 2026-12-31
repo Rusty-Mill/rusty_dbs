@@ -733,9 +733,14 @@ database = \"dbs.sqlite3\"
         // `base_dir` is canonicalized, so on Windows it carries the
         // `\\?\` verbatim prefix internally; compare both forms.
         assert_eq!(location, config.base_dir.join("dbs.sqlite3"));
+        // Windows runners can spell the temp directory with an 8.3 alias.
+        // Compare the real directories while still checking the display form.
+        let displayed = PathBuf::from(display_path(&location));
+        assert!(!displayed.to_string_lossy().starts_with(r"\\?\"));
+        assert_eq!(displayed.file_name().unwrap(), "dbs.sqlite3");
         assert_eq!(
-            PathBuf::from(display_path(&location)),
-            dir.join("dbs.sqlite3")
+            displayed.parent().unwrap().canonicalize().unwrap(),
+            dir.canonicalize().unwrap()
         );
     }
 

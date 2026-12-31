@@ -209,8 +209,8 @@ mod tests {
         let conn = Connection::open(&db).unwrap();
         assert_eq!(migrations::pending(&conn).unwrap().0, 1, "nothing migrated");
         drop(conn);
-        assert_eq!(baks(&dir), [existing.clone()]);
-        assert_eq!(std::fs::read(existing).unwrap(), b"original");
+        assert_eq!(std::fs::read(&existing).unwrap(), b"original");
+        assert_eq!(baks(&dir), [existing]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
