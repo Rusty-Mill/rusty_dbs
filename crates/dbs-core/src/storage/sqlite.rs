@@ -26,6 +26,13 @@ use crate::storage::migrations;
 /// share the single WAL writer slot, and one worker's flush must not time
 /// out another's commit).
 pub fn open_connection(path: &str) -> Result<Connection, DbsError> {
+    open_with_clock(path, std::time::SystemTime::now)
+}
+
+fn open_with_clock(
+    path: &str,
+    now: impl FnOnce() -> std::time::SystemTime,
+) -> Result<Connection, DbsError> {
     let is_memory = path.is_empty() || path == ":memory:" || path.starts_with("file::memory:");
 
     let mut backup_target = None;
@@ -57,7 +64,7 @@ pub fn open_connection(path: &str) -> Result<Connection, DbsError> {
         .map_err(|e| DbsError::Storage(format!("failed to set busy_timeout: {e}")))?;
 
     if let Some(path) = backup_target {
-        backup_before_migrate(&conn, &path)?;
+        backup_before_migrate(&conn, &path, now)?;
     }
     migrations::migrate(&mut conn)?;
     Ok(conn)
@@ -67,12 +74,16 @@ pub fn open_connection(path: &str) -> Result<Connection, DbsError> {
 /// `<path>.pre-migrate-v<from>-<unix_ms>.bak` when migrations are pending.
 /// Brand-new (schema-less) databases and up-to-date ones are left alone; an
 /// existing database with no migration records is backed up as `v0`. Fails closed: an error here aborts before any migration runs.
-fn backup_before_migrate(conn: &Connection, path: &str) -> Result<Option<String>, DbsError> {
+fn backup_before_migrate(
+    conn: &Connection,
+    path: &str,
+    now: impl FnOnce() -> std::time::SystemTime,
+) -> Result<Option<String>, DbsError> {
     let (current, todo) = migrations::pending(conn)?;
     if todo == 0 || migrations::is_empty(conn)? {
         return Ok(None);
     }
-    let ms = std::time::SystemTime::now()
+    let ms = now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis());
     let dest = format!("{path}.pre-migrate-v{current}-{ms}.bak");
@@ -187,16 +198,20 @@ mod tests {
     #[test]
     fn backup_failure_aborts_open_connection_before_migrating() {
         let dir = tmp("fail");
-        // A 238-byte name opens fine, but `<name>.pre-migrate-...bak`
-        // exceeds the 255-byte filename limit, so the snapshot must fail.
-        let db = dir.join(format!("{}.db", "a".repeat(235)));
+        let db = dir.join("a.db");
         old_db(&db);
-        let err = open_connection(db.to_str().unwrap()).unwrap_err();
+        // VACUUM INTO must refuse a nonempty destination. Fix the timestamp
+        // so we can force that collision without relying on OS path limits.
+        let existing = dir.join("a.db.pre-migrate-v1-0.bak");
+        std::fs::write(&existing, b"original").unwrap();
+        let err = open_with_clock(db.to_str().unwrap(), || std::time::UNIX_EPOCH).unwrap_err();
         assert!(err.to_string().contains("refusing to migrate"), "{err}");
         let conn = Connection::open(&db).unwrap();
         assert_eq!(migrations::pending(&conn).unwrap().0, 1, "nothing migrated");
-        assert!(baks(&dir).is_empty());
-        std::fs::remove_dir_all(&dir).ok();
+        drop(conn);
+        assert_eq!(baks(&dir), [existing.clone()]);
+        assert_eq!(std::fs::read(existing).unwrap(), b"original");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -393,9 +393,13 @@ fn http_probe_refuses_redirects_into_private_hosts() {
 
 #[test]
 fn http_probe_unreachable_host_is_a_connect_failure() {
-    let mut p = HttpProbe::new(Duration::from_secs(2), Duration::ZERO, vec![]).unwrap();
-    // Port 1 on loopback: connection refused, no HTTP answer.
-    let got = p.probe(&url("http://127.0.0.1:1/"));
+    // Windows can retry a refused loopback connection for over two seconds.
+    // Let the OS return the refusal before the HTTP timeout (Unknown).
+    let mut p = HttpProbe::new(Duration::from_secs(10), Duration::ZERO, vec![]).unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    drop(listener);
+    let got = p.probe(&url(&format!("http://{addr}/")));
     assert!(got.connect_failure(), "{got:?}");
 }
 
