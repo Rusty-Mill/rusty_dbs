@@ -35,7 +35,8 @@ jobs:
           for b in dbs dbs-connector-raindrop dbs-connector-reddit dbs-connector-youtube; do
             cp "target/${{ matrix.target }}/release/$b$ext" "$name/"
           done
-          cp README.md "$name/"
+          cp README.md ARCHITECTURE.md CHANGELOG.md CONTRIBUTING.md SECURITY.md "$name/"
+          cp -R docs "$name/"
           if [[ -n "$ext" ]]; then 7z a "$name.zip" "$name" >/dev/null; else tar czf "$name.tar.gz" "$name"; fi
       - uses: actions/upload-artifact@v4
         with:

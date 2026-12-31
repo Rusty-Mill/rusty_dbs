@@ -1,5 +1,7 @@
 # Reddit: OAuth API vs. captured browser session
 
+See [current login instructions](../guides/first-backup.md).
+
 Status: evaluation, no code change. Mill Board #1771.
 
 ## Today

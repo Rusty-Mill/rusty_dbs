@@ -111,7 +111,7 @@
   <!-- exporters -->
   <rect class="node-rect" x="80" y="620" width="340" height="60" rx="9"></rect>
   <text class="node-title" x="250" y="646">Exporters</text>
-  <text class="node-sub" x="250" y="663">JSON &#183; CSV &#183; MD &#183; Archive &#183; Obsidian &#183; Wiki</text>
+  <text class="node-sub" x="250" y="663">JSON, CSV, Markdown, HTML and more</text>
 
   <!-- cli/api browse -->
   <rect class="node-rect" x="460" y="620" width="300" height="60" rx="9"></rect>

@@ -16,8 +16,8 @@ object per line.
 ## Checking a connector
 
 ```
-dbs connector check ./dbs-connector-foo          # handshake only
-dbs connector check ./dbs-connector-foo --run    # + a small run, empty secrets
+dbs connectors check ./dbs-connector-foo          # handshake only
+dbs connectors check ./dbs-connector-foo --run    # + a small run, empty secrets
 ```
 
 Exit 0 when every check passes, 1 otherwise. `--run` sends `limit: 5` and no

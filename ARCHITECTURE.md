@@ -11,15 +11,14 @@ result through a CLI, an optional local web UI, and export formats.
 
 ## Boundaries
 
-Domain logic (`dbs-core`) is kept free of I/O specifics behind a small set
-of ports; each has one production adapter today.
+Core defines the ports and ships the SQLite and subprocess adapters.
 
 | Port | Adapter(s) | Notes |
 | ---- | ---------- | ----- |
-| `Connector` (`dbs-core::connector`) | 15 `dbs-connector-<type>` crates, each compiled to its own subprocess binary | The plugin contract every backup source implements: `open`/`fetch`/`close`/`configure`/`capabilities`. Never called in-process by the host — see [ADR-0001](./docs/adr/0001-dynamic-plugin-registry.md). |
+| `Connector` (`dbs-core::connector`) | [Connector packages](docs/reference/connectors.md), each compiled to its own subprocess binary | The plugin contract every backup source implements: `open`/`fetch`/`close`/`configure`/`capabilities`. Never called in-process by the host — see [ADR-0001](./docs/adr/0001-dynamic-plugin-registry.md). |
 | `ConnectorRunner` (`dbs-core::service`) | `SubprocessRunner` (`dbs-core::run_stream`) | Spawns a connector binary, writes its `WireRunContext`, streams `FetchEvent`s back. `UnimplementedRunner` (test-only) is the other implementation. |
 | `Storage` (`dbs-core::storage`) | `SqliteStorage` | Upsert/classify, revision history, soft-delete sweep, FTS5 search, browse/query, metrics, maintenance (VACUUM/snapshot). |
-| `Exporter` / `ExportSource` (`dbs-core::export`) | `JsonExporter`, `NdjsonExporter`, `CsvExporter`, `MarkdownExporter`, `ArchiveExporter`, `ObsidianExporter`, `WikiExporter` | One item stream in, one output format out — `dbs export --format <name>` and the `/api/export` route both drive the same trait. |
+| `Exporter` / `ExportSource` (`dbs-core::export`) | `JsonExporter`, `NdjsonExporter`, `CsvExporter`, `MarkdownExporter`, `ArchiveExporter`, `ObsidianExporter`, `WikiExporter` and HTML, bookmarks and OPML formats | One item stream in, one output format out — `dbs export --format <name>` and the `/api/export` route both drive the same trait. |
 | `ProgressSink` (`dbs-core::service`) | CLI stderr progress line, web UI SSE stream (`dbs-web::jobs`) | Same `BackupService` run, two presentation layers. |
 
 ## Structure
@@ -36,17 +35,26 @@ crates/
   dbs-connector-support/   shared subprocess-binary scaffolding every
                             connector's main.rs uses (handshake, wire I/O,
                             Playwright/yt-dlp process helpers)
-  dbs-cli/                 `dbs` binary — argv parsing + rendering only,
-                            all behavior delegates to dbs-core
+  dbs-cli/                 `dbs` binary — parsing, command orchestration and output
   dbs-web/                 `dbs serve` — axum app: SPA host, /api routes,
                             background-job manager, scheduler
   dbs-research/            `dbs research` — ad-hoc NotebookLM pipelines,
                             not part of the backup path
-  dbs-connector-*/         15 crates (library, raindrop, github, pinboard, readwise,
-                            mastodon, bluesky, spotify, pocketcasts,
-                            podcast, vimeo, udemy, reddit, skool, youtube),
-                            each a standalone `dbs-connector-<type>` binary
+  dbs-books/               ebook inventory matching
+  dbs-clip/                clipping library used by CLI and pipeline
+  dbs-pipeline/            separate knowledge ingestion executable
+  dbs-connector-*/         source executables, one per backup connector
 ```
+
+The CLI uses Humble bundle helpers directly for book queries. The
+[pipeline](docs/guides/pipeline.md) reuses Reddit and YouTube libraries.
+Backup fetches still cross the subprocess boundary. Research in the CLI
+and web UI requires the [research feature](docs/reference/compatibility.md).
+The NotebookLM adapter in the use-case diagram is still planned.
+
+![Backup service and connector data flow](docs/diagrams/architecture.svg)
+
+![Operator and scheduler workflows](docs/diagrams/use-cases.svg)
 
 A component gets split into its own service only for a concrete forcing
 function (independent scaling, a team/language boundary, hard fault

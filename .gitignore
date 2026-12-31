@@ -16,3 +16,19 @@
 
 # Python bytecode from running the embedded connector/capture scripts.
 __pycache__/
+
+# Local runs from the repository root or a package directory
+/dbs.sqlite3-*
+/export-cursors.json
+/exports/
+/snapshots/
+/crates/*/.env
+/crates/*/dbs.sqlite3-*
+/crates/*/export-cursors.json
+/crates/*/exports/
+/crates/*/snapshots/
+/crates/*/captures/
+/crates/*/cache/
+
+# Local build and job logs
+/.enjoy-logs/

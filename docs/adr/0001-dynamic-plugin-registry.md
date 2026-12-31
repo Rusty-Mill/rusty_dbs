@@ -19,7 +19,7 @@ outright; otherwise a built-in is shadow-protected unless
 parties picks a winner. Every load failure and every shadowed connector
 is recorded and surfaced (`dbs connectors list --verbose`).
 
-`rusty_dbs`'s round-1 scope decision (`gap-analysis.md`, confirmed with
+`rusty_dbs`'s round-1 scope decision ([original port assessment](../history/python-port.md), confirmed with
 the repo owner) is **true dynamic plugin loading** — connectors are
 separate artifacts loaded at runtime, not compiled into one binary —
 closer to Python's decoupled-package model than a static registry. That

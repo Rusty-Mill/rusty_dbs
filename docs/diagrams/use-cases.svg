@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1260 780" role="img" aria-label="An operator configures sources, runs backups, browses and monitors, exports data, verifies and restores, maintains the database, and researches a topic, all inside the rusty_dbs system boundary. A scheduler actor can also trigger a run of Run a backup on an interval. Run a backup includes Pull items via connector, which is the only use case that reaches out to the external source API, crossing the same subprocess boundary shown in the architecture diagram. Research a topic reaches out to NotebookLM.">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1260 780" role="img" aria-label="An operator configures sources, runs backups, browses and monitors, exports data, verifies and restores, maintains the database, and researches a topic, all inside the rusty_dbs system boundary. A scheduler actor can also trigger a run of Run a backup on an interval. Run a backup includes Pull items via connector, which is the only use case that reaches out to the external source API, crossing the same subprocess boundary shown in the architecture diagram. NotebookLM synthesis is planned.">
   <title>rusty_dbs use cases</title>
   <style>
     :root {
@@ -157,5 +157,5 @@
 
   <rect class="system-rect" x="1030" y="610" width="180" height="90" rx="10"></rect>
   <text class="system-title" x="1120" y="650">NotebookLM</text>
-  <text class="system-sub" x="1120" y="668">external research tool</text>
+  <text class="system-sub" x="1120" y="668">planned adapter</text>
 </svg>
