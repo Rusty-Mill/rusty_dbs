@@ -63,9 +63,7 @@ jobs:
           cargo test
           cargo test --workspace --all-features
 
-  # Native Windows evidence for `dbs import-db`, which is Unix-only by design:
-  # it must refuse without writing anything. Scoped to the import tests so
-  # unrelated Windows gaps in the wider workspace don't block it.
+  # Keep the job name stable for existing required checks.
   windows-import-db:
     runs-on: windows-latest
     steps:
@@ -80,8 +78,8 @@ jobs:
             target
           key: ${{ runner.os }}-import-db-${{ hashFiles('**/Cargo.lock') }}
 
-      - name: import-db refusal tests (core)
-        run: cargo test -p dbs-core --lib import_db
+      - name: Core library tests (including import-db refusal)
+        run: cargo test -p dbs-core --lib
 
       - name: import-db refusal tests (cli)
         run: cargo test -p dbs-cli --test import_db
