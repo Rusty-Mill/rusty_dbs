@@ -18,6 +18,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Check internal documentation links
+        run: node scripts/check-docs.mjs links
+
       - name: Install Rust toolchain
         run: rustup component add rustfmt clippy
 
@@ -50,6 +53,9 @@ jobs:
         # first so those tests don't fail with "No such file" depending on
         # build order.
         run: cargo build --workspace --all-features
+
+      - name: Check connector inventory against built binaries
+        run: node scripts/check-docs.mjs inventory
 
       - name: Connector conformance (docs/protocol.md)
         run: |

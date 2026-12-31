@@ -19,11 +19,15 @@
 
 Use current stable Rust with Clippy and rustfmt. The workspace declares Rust 1.88 as its minimum. For a focused check run `cargo test -p dbs-core --lib templates`. Linux CI runs cargo-deny and these checks from the root. Build the binaries before discovery tests.
 
+The documentation checks use Node.js 22 or newer with no npm install. Stage new files before checking links so Git lists them. The inventory check compares the README count and connector table with Cargo's default members and the handshakes from freshly built debug binaries. It sends no fetch requests.
+
 ```bash
+node scripts/check-docs.mjs links
 cargo fmt --all -- --check
 cargo clippy --all-targets -- -D warnings
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo build --workspace --all-features
+node scripts/check-docs.mjs inventory
 for b in target/debug/dbs-connector-*; do
   case "$b" in *.d) continue;; esac
   ./target/debug/dbs connectors check "$b" || exit 1
