@@ -1,5 +1,7 @@
 # Disaster recovery
 
+Before migrating an existing, nonempty database, dbs writes a copy beside it with a name like `dbs.sqlite3.pre-migrate-v1-1700000000000.bak`. Treat it as private database content. Git ignore rules do not protect files already tracked. Keep the data directory outside the checkout and configure regular snapshots separately.
+
 ```toml
 [dbs]
 snapshot_dir = "snapshots"                          # off unless set

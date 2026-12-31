@@ -11,6 +11,7 @@
 **/*.db
 **/*.db-*
 **/*.sqlite*
+**/*.pre-migrate-v*-*.bak
 **/*.key
 **/*.pem
 **/*session*

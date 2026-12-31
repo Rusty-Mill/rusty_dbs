@@ -22,6 +22,7 @@ Use current stable Rust with Clippy and rustfmt. The workspace declares Rust 1.8
 The documentation checks use Node.js 22 or newer with no npm install. Stage new files before checking links so Git lists them. The inventory check compares the README count and connector table with Cargo's default members and the handshakes from freshly built debug binaries. It sends no fetch requests.
 
 ```bash
+node --test scripts/check-docs.test.mjs
 node scripts/check-docs.mjs links
 cargo fmt --all -- --check
 cargo clippy --all-targets -- -D warnings
@@ -36,7 +37,7 @@ cargo test
 cargo test --workspace --all-features
 ```
 
-Windows CI separately checks that import-db refuses to write. See [adding a connector](docs/development/adding-a-connector.md) and [release checks](docs/development/releasing.md).
+Windows CI runs the full core library suite and the CLI tests that verify import-db refuses to write. See [adding a connector](docs/development/adding-a-connector.md) and [release checks](docs/development/releasing.md).
 
 ## Code style
 - Explicit over implicit; use clear types at public boundaries.
