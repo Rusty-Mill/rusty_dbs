@@ -18,8 +18,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Check internal documentation links
-        run: node scripts/check-docs.mjs links
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Check internal documentation links and backup exclusions
+        run: |
+          node --test scripts/check-docs.test.mjs
+          node scripts/check-docs.mjs links
 
       - name: Install Rust toolchain
         run: rustup component add rustfmt clippy
@@ -69,7 +75,7 @@ jobs:
           cargo test
           cargo test --workspace --all-features
 
-  # Keep the job name stable for existing required checks.
+  # Full core suite and CLI import refusal. Preserve the required check name.
   windows-import-db:
     runs-on: windows-latest
     steps:

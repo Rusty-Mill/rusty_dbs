@@ -4,6 +4,8 @@ Back up multiple accounts to a local SQLite database, inspect changes in the `db
 
 ## Install the dbs CLI
 
+Already downloaded a release? Follow the [prebuilt archive instructions](docs/reference/compatibility.md#prebuilt-archives) and skip the source build below.
+
 Use a current stable Rust toolchain (workspace minimum 1.88). From the repository root, build the CLI and the Raindrop, Reddit and YouTube binaries. The commands below assume a fresh data directory outside the checkout and Cargo's default target directory. Keep this shell open so the binaries stay on PATH.
 
 **Bash**

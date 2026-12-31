@@ -7,9 +7,11 @@ See the [archived release notes](docs/history/release-notes.md) for earlier impl
 
 ## [Unreleased]
 
-### Documentation and setup
+### Changed
 
 - Consolidated first-run instructions, inventoried connector binaries, and separated operator guides from port history. Updated installer and help links for Rusty-Mill and expanded local data ignore rules.
+- Documented prebuilt archives and excluded pre-migration database backups from Git and Docker build contexts.
+- CI now checks internal documentation links and connector inventory, and runs the full core library suite on Windows.
 
 ### Added
 

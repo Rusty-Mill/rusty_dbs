@@ -25,6 +25,8 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
 mockito = "1"
+# Reserve a TCP port without listening during the connection-refusal test.
+socket2 = "0.6"
 
 [lints]
 workspace = true
